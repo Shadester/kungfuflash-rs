@@ -64,6 +64,9 @@ from the
 kff helper ef3usb.prg           # start it from the launcher, then:
 ```
 
+The web page has a button that downloads the helper from that repository and
+starts it.
+
 | Command | What it does |
 |---|---|
 | `exec FILE` | Run a program |

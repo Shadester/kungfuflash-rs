@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://codeberg.org">
   <title>Kung Fu Flash USB</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -66,11 +66,13 @@
     <details>
       <summary>Disk and tape tools</summary>
       <p class="hint">These need the <code>ef3usb.prg</code> helper running on the
-        C64. Get it from the
+        C64. The button downloads it from the
         <a href="https://codeberg.org/KimJorgensen/KungFuFlash/src/branch/master/3rd_party/ef3utils"
-           rel="noreferrer">Kung Fu Flash repository</a>.</p>
+           rel="noreferrer">Kung Fu Flash repository</a> and sends it. The C64 has
+        to show the cartridge launcher.</p>
       <div class="row">
-        <label>Start helper <input type="file" id="helper" accept=".prg" data-needs="port"></label>
+        <button id="start-helper" data-needs="port">Start ef3usb helper</button>
+        <label>or your own copy <input type="file" id="helper" accept=".prg" data-needs="port"></label>
       </div>
 
       <h3>File chosen above</h3>

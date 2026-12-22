@@ -3,6 +3,12 @@ import { Serial } from "./serial.js";
 
 const $ = (id) => document.getElementById(id);
 const LOG_LIMIT = 1 << 20;
+// The helper is downloaded from upstream, not shipped here. The pinned commit
+// and hash make sure that the C64 only ever gets this exact file.
+const HELPER_URL =
+  "https://codeberg.org/api/v1/repos/KimJorgensen/KungFuFlash/raw/3rd_party/ef3utils/ef3usb.prg" +
+  "?ref=c531db3779295cda2582294aabb6c3ff654b1e48";
+const HELPER_SHA256 = "521370467c1b6dd31a6cf5845e93c15946eb3593135e8056d6d3f8b6cb2ad391";
 
 let file = null; // { name, data }
 let working = false;
@@ -111,6 +117,16 @@ async function readFile(source) {
   return { name: source.name, data: new Uint8Array(await source.arrayBuffer()) };
 }
 
+async function downloadHelper() {
+  const response = await fetch(HELPER_URL, { signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`download failed (HTTP ${response.status})`);
+  const data = new Uint8Array(await response.arrayBuffer());
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  const hex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== HELPER_SHA256) throw new Error("the downloaded helper is not the expected file");
+  return data;
+}
+
 /** Calls `use` with a chosen file, then clears the picker so it can be reused. */
 function onPick(id, use) {
   $(id).addEventListener("change", async (event) => {
@@ -213,6 +229,9 @@ function wire() {
     $("output").textContent = "";
   });
 
+  $("start-helper").addEventListener("click", () =>
+    transfer("Start helper", async () =>
+      kff.run(serial, "ef3usb.prg", await downloadHelper(), undefined, onEvent)));
   onPick("helper", (f) =>
     transfer("Start helper", () => kff.run(serial, f.name, f.data, undefined, onEvent)));
   $("execute").addEventListener("click", () =>
