@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/kff-core", "crates/kff-cli"]
-default-members = ["crates/kff-core", "crates/kff-cli"]
+members = ["crates/kff-core", "crates/kff-cli", "crates/kff-web"]
+default-members = ["crates/kff-core", "crates/kff-cli", "crates/kff-web"]
 
 [workspace.package]
 version = "0.1.0"

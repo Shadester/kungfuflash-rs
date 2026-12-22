@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'">
+  <title>Kung Fu Flash USB</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Kung Fu Flash USB</h1>
+      <p id="status" role="status">Not connected</p>
+      <div class="row">
+        <button id="connect">Connect</button>
+        <button id="reset" data-needs="port">Reset to menu</button>
+        <button id="cancel" hidden>Cancel</button>
+      </div>
+      <progress id="progress" max="1" value="0" hidden></progress>
+    </header>
+
+    <p id="unsupported" class="warning" hidden>
+      This browser has no Web Serial support, so it cannot talk to the cartridge.
+      Use Chrome, Edge or Opera on a computer. You can still browse disk images.
+    </p>
+
+    <section>
+      <h2>Run a program</h2>
+      <label class="drop" id="drop">
+        <span>Drop a PRG, P00, D64, D71, D81 or T64 here, or click to choose.</span>
+        <input type="file" id="file" accept=".prg,.p00,.d64,.d71,.d81,.t64">
+      </label>
+      <div id="loaded" hidden>
+        <div class="row">
+          <strong id="file-name"></strong>
+          <button id="run" data-needs="port">Run</button>
+        </div>
+        <table id="entries"></table>
+      </div>
+      <p class="hint">The C64 has to show the cartridge launcher. After a program
+        has started, press Reset to menu before sending another.</p>
+    </section>
+
+    <section>
+      <h2>Monitor</h2>
+      <pre id="output" tabindex="0" aria-label="Data from the C64"></pre>
+      <form id="send" class="row">
+        <input type="text" id="input" autocomplete="off" aria-label="Text to send">
+        <button data-needs="port">Send</button>
+      </form>
+      <div class="row">
+        <label>Show as
+          <select id="view">
+            <option value="text">Text</option>
+            <option value="petscii">PETSCII</option>
+            <option value="hex">Hex</option>
+          </select>
+        </label>
+        <button id="save-log">Save log</button>
+        <button id="clear">Clear</button>
+      </div>
+    </section>
+
+    <details>
+      <summary>Disk and tape tools</summary>
+      <p class="hint">These need the <code>ef3usb.prg</code> helper running on the
+        C64. Get it from the
+        <a href="https://codeberg.org/KimJorgensen/KungFuFlash/src/branch/master/3rd_party/ef3utils"
+           rel="noreferrer">Kung Fu Flash repository</a>.</p>
+      <div class="row">
+        <label>Start helper <input type="file" id="helper" accept=".prg" data-needs="port"></label>
+      </div>
+
+      <h3>File chosen above</h3>
+      <div class="row">
+        <button id="execute" data-needs="file">Run through helper</button>
+        <button id="copy" data-needs="file">Copy to C64 drive</button>
+      </div>
+
+      <h3>Copy from C64 drive</h3>
+      <div class="row">
+        <button id="xfer" data-needs="port">Receive files</button>
+        <label><input type="checkbox" id="p00"> Save as P00</label>
+      </div>
+
+      <h3>Floppy</h3>
+      <div class="row">
+        <label>Write image <input type="file" id="disk-file" accept=".d64,.d81" data-needs="port"></label>
+        <label><input type="checkbox" id="verify"> Verify</label>
+        <label><input type="checkbox" id="kernal"> KERNAL routines</label>
+      </div>
+      <div class="row">
+        <select id="disk-format" aria-label="Disk format">
+          <option value="d64">D64, 35 tracks</option>
+          <option value="d64-40">D64, 40 tracks</option>
+          <option value="d81">D81</option>
+        </select>
+        <button id="read-disk" data-needs="port">Read disk</button>
+        <button id="format" data-needs="port">Format 1541 disk</button>
+      </div>
+
+      <h3>Tape and link</h3>
+      <div class="row">
+        <label>Write TAP <input type="file" id="tap-file" accept=".tap" data-needs="port"></label>
+        <button id="tap-read" data-needs="port">Read tape</button>
+        <button id="test" data-needs="port">Test USB link</button>
+      </div>
+    </details>
+
+    <footer>
+      <p>Files stay on your computer.
+        <a href="https://github.com/Shadester/kungfuflash-rs" rel="noreferrer">Source and command line tool</a></p>
+    </footer>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

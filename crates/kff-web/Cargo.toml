@@ -1,0 +1,16 @@
+[package]
+name = "kff-web"
+description = "Browser bindings for the Kung Fu Flash protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+kff-core = { path = "../kff-core" }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
