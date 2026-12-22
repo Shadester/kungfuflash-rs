@@ -6,7 +6,7 @@ for the Commodore 64, written in Rust:
 
 - `kff`, a command line tool that works well in scripts,
 - a web page that does the same from the browser:
-  <https://shadester.github.io/kungfuflash-rs/>
+  <https://www.shinynewthings.net/kungfuflash-rs/>
 
 > **Status:** not yet tested on a real cartridge. The bytes sent to the C64
 > match the original `ef3usb` client for every command that both have, checked
