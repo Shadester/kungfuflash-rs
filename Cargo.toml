@@ -6,5 +6,6 @@ default-members = ["crates/kff-core", "crates/kff-cli", "crates/kff-web"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 license = "Zlib"
 repository = "https://github.com/Shadester/kungfuflash-rs"

@@ -1,0 +1,142 @@
+# kungfuflash-rs
+
+USB tools for the [Kung Fu Flash](https://codeberg.org/KimJorgensen/KungFuFlash)
+and [Kung Fu Flash 2](https://codeberg.org/KimJorgensen/KungFuFlash2) cartridges
+for the Commodore 64, written in Rust:
+
+- `kff`, a command line tool that works well in scripts,
+- a web page that does the same from the browser:
+  <https://shadester.github.io/kungfuflash-rs/>
+
+> **Status:** not yet tested on a real cartridge. The bytes sent to the C64
+> match the original `ef3usb` client for every command that both have, checked
+> against a simulated C64.
+
+## Install
+
+Needs [Rust](https://rustup.rs) 1.88 or newer.
+
+```sh
+cargo install --git https://github.com/Shadester/kungfuflash-rs kff-cli
+```
+
+The cartridge shows up as an ordinary serial port, so no driver is needed.
+
+## Use
+
+Connect the cartridge to the computer with USB and turn on the C64 so that the
+cartridge launcher shows.
+
+```sh
+kff ports                       # is the cartridge found?
+kff run game.prg                # load and run
+kff run disk.d64 --entry GAME   # run one program from an image
+kff dir disk.d64                # list an image, no cartridge needed
+kff reset                       # back to the launcher
+```
+
+USB is active while the launcher shows, after a program was started with *Load*,
+and in BASIC started with F7 (on Kung Fu Flash 2 only with the REU off). It is
+off while a CRT or a mounted disk image runs.
+
+| Command | What it does |
+|---|---|
+| `ports` | List connected cartridges |
+| `run FILE` | Run a PRG or P00, or a program inside a D64, D71, D81 or T64 |
+| `dir IMAGE` | List and check an image |
+| `reset` | Restart the cartridge into its launcher |
+| `monitor` | Two-way serial console (`--hex`, `--petscii`, `--log`, `--duration`) |
+| `send-raw`, `recv-raw` | Raw bytes to and from the C64 |
+
+Global options: `--port`, `--timeout SECONDS` and `--json`.
+
+### Disk and tape commands
+
+These need the `ef3usb.prg` helper on the C64. It is not included here; get it
+from the
+[Kung Fu Flash repository](https://codeberg.org/KimJorgensen/KungFuFlash/src/branch/master/3rd_party/ef3utils).
+
+```sh
+kff helper ef3usb.prg           # start it from the launcher, then:
+```
+
+| Command | What it does |
+|---|---|
+| `exec FILE` | Run a program |
+| `copy FILE` | Copy a file, or the files in an image, to the C64's drive |
+| `xfer [--dir D] [--p00]` | Copy files you pick on the C64 to the computer |
+| `write-disk IMAGE --yes` | Write a D64 or D81 to a floppy |
+| `read-disk OUT.d64` | Read a floppy into an image |
+| `format --yes` | Turbo format a 1541 floppy |
+| `tap-write FILE`, `tap-read OUT` | Write and read tapes |
+| `test` | Test the USB link |
+
+`--yes` is required where a floppy gets erased. Existing files are only replaced
+with `--force`.
+
+## Debugging your own programs
+
+A C64 program can talk to the computer through two registers while USB is
+active:
+
+| Address | Meaning |
+|---|---|
+| `$DE09` | bit 7: a byte has arrived; bit 6: ready to send |
+| `$DE0A` | the data |
+
+```asm
+usb_put:                ; send A
+        bit $de09
+        bvc usb_put
+        sta $de0a
+        rts
+```
+
+[`examples/debug.s`](examples/debug.s) is a complete program that prints a line
+and echoes what you type:
+
+```sh
+cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ examples/debug.s -o debug.prg
+kff run debug.prg --monitor --petscii
+```
+
+`run --monitor` keeps the port open, so output from the first instruction on is
+not lost.
+
+## Web version
+
+It uses [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API):
+Chrome, Edge or Opera on a computer. Safari does not support it. Your files stay
+in the browser.
+
+Web Serial rather than WebUSB, because macOS already uses its serial driver for
+the cartridge, which keeps WebUSB out.
+
+To run it locally:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130   # must match Cargo.lock
+./build-web.sh
+python3 -m http.server -d web                      # http://localhost:8000
+```
+
+## What is not possible
+
+The firmware only accepts programs over USB. CRT files cannot be sent, and
+nothing can be written to the SD card.
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+`crates/kff-core` holds the protocol and file formats with no I/O of its own.
+`crates/kff-cli` adds the serial port and `crates/kff-web` the browser bindings.
+
+## Credits and license
+
+The protocol comes from [Kung Fu Flash](https://codeberg.org/KimJorgensen/KungFuFlash)
+by Kim Jørgensen, EasyFlash 3 by Thomas Giesel (skoe) and EasyFlash 3 USB
+Utilities by Tom-Cat. Licensed under [zlib](LICENSE).
