@@ -1,0 +1,557 @@
+//! `kff`: drive a Kung Fu Flash cartridge over USB.
+//!
+//! Data goes to stdout, progress and messages to stderr, and nothing prompts,
+//! so scripts and agents can use every command.
+
+mod port;
+
+use clap::{Args, Parser, Subcommand};
+use kff_core::helper::{self, ReadFormat, WriteOptions};
+use kff_core::{formats, launcher, petscii, Error, Event, Port, Result};
+use port::{block_on, Serial};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+#[derive(Parser)]
+#[command(version, about = "Tools for the Kung Fu Flash USB port")]
+struct Cli {
+    /// Serial port [default: the connected cartridge]
+    #[arg(long, global = true)]
+    port: Option<String>,
+
+    /// Seconds to wait for each answer from the C64
+    #[arg(long, global = true, default_value_t = 10)]
+    timeout: u64,
+
+    /// Print results as JSON
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Line rate; 0 leaves it unchanged (for pseudo terminals)
+    #[arg(long, global = true, hide = true, default_value_t = 115200)]
+    baud: u32,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args)]
+struct MonitorOptions {
+    /// Show received bytes as hex
+    #[arg(long, conflicts_with = "petscii")]
+    hex: bool,
+    /// Convert between PETSCII and text
+    #[arg(long)]
+    petscii: bool,
+    /// Also write the received bytes, unchanged, to this file
+    #[arg(long)]
+    log: Option<PathBuf>,
+    /// Stop after this many seconds [default: run until Ctrl-C]
+    #[arg(long)]
+    duration: Option<u64>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List connected cartridges
+    Ports,
+    /// Load and run a PRG or P00, or a program inside a D64/D71/D81/T64
+    Run {
+        file: PathBuf,
+        /// Program inside an image [default: the first one]
+        #[arg(long)]
+        entry: Option<String>,
+        /// Stay connected and show what the program sends
+        #[arg(long)]
+        monitor: bool,
+        #[command(flatten)]
+        options: MonitorOptions,
+    },
+    /// List and check a disk or tape image (no cartridge needed)
+    Dir { image: PathBuf },
+    /// Restart the cartridge into its menu
+    Reset,
+    /// Two-way serial console: stdin to the C64, C64 to stdout
+    Monitor {
+        #[command(flatten)]
+        options: MonitorOptions,
+    },
+    /// Send raw bytes to the C64
+    SendRaw {
+        /// File to send, or - for stdin
+        file: PathBuf,
+    },
+    /// Receive raw bytes until --count, --duration or --timeout of silence
+    RecvRaw {
+        /// Output file [default: stdout]
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        count: Option<usize>,
+        #[arg(long)]
+        duration: Option<u64>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Start the ef3usb helper on the C64 (needed by the commands below)
+    Helper { ef3usb_prg: PathBuf },
+    /// [helper] Run a program
+    Exec { file: PathBuf },
+    /// [helper] Copy a file, or the files in an image, to the C64's drive
+    Copy { file: PathBuf },
+    /// [helper] Copy files from the C64's drive to this computer
+    Xfer {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Save as P00, which keeps the C64 file name
+        #[arg(long)]
+        p00: bool,
+    },
+    /// [helper] Write a D64 or D81 image to a floppy
+    WriteDisk {
+        image: PathBuf,
+        /// Confirm that the floppy in the drive may be overwritten
+        #[arg(long)]
+        yes: bool,
+        /// Slow KERNAL routines instead of the turbo loader
+        #[arg(long)]
+        kernal: bool,
+        #[arg(long)]
+        verify: bool,
+        #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u8).range(1..=9))]
+        interleave: u8,
+    },
+    /// [helper] Read a floppy into a D64 or D81 image
+    ReadDisk {
+        output: PathBuf,
+        #[arg(long)]
+        kernal: bool,
+        /// Read 40 tracks
+        #[arg(long)]
+        forty: bool,
+        #[arg(long)]
+        force: bool,
+    },
+    /// [helper] Turbo format a 1541 floppy
+    Format {
+        /// Confirm that the floppy in the drive may be erased
+        #[arg(long)]
+        yes: bool,
+        /// Format 40 tracks
+        #[arg(long)]
+        forty: bool,
+    },
+    /// [helper] Write a TAP file to tape
+    TapWrite { file: PathBuf },
+    /// [helper] Read a tape into a TAP file
+    TapRead {
+        output: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
+    /// [helper] Test the USB connection (restart the C64 afterwards)
+    Test,
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))
+}
+
+fn write_file(path: &Path, data: &[u8]) -> Result<()> {
+    fs::write(path, data).map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))
+}
+
+fn refuse_overwrite(path: &Path, force: bool) -> Result<()> {
+    if !force && path.exists() {
+        return Err(Error::Format(format!(
+            "{} exists; use --force to replace it",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A path in `dir` that does not exist yet.
+fn free_path(dir: &Path, name: &str, extension: &str) -> PathBuf {
+    let mut path = dir.join(format!("{name}.{extension}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{name}-{n}.{extension}"));
+        n += 1;
+    }
+    path
+}
+
+fn progress() -> impl FnMut(Event<'_>) {
+    let terminal = std::io::stderr().is_terminal();
+    let mut pending = false;
+    move |event| match event {
+        Event::Progress { done, total } if terminal => {
+            if total > 0 {
+                eprint!("\r  {done}/{total}");
+                pending = done < total;
+                if !pending {
+                    eprintln!();
+                }
+            } else {
+                eprint!("\r  {done}");
+                pending = true;
+            }
+        }
+        Event::Progress { .. } => {}
+        Event::File(name) => {
+            if std::mem::take(&mut pending) {
+                eprintln!();
+            }
+            eprintln!("{name}");
+        }
+        Event::Waiting(what) => {
+            if std::mem::take(&mut pending) {
+                eprintln!();
+            }
+            eprintln!("{what}...");
+        }
+    }
+}
+
+fn monitor(port: &mut Serial, options: &MonitorOptions) -> Result<()> {
+    let (sender, input) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0; 256];
+        while let Ok(n) = std::io::stdin().read(&mut buf) {
+            if n == 0 || sender.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut log = match &options.log {
+        Some(path) => Some(
+            fs::File::create(path)
+                .map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))?,
+        ),
+        None => None,
+    };
+    let io = |e: std::io::Error| Error::Io(e.to_string());
+    let end = options
+        .duration
+        .map(|s| Instant::now() + Duration::from_secs(s));
+    let mut out = std::io::stdout();
+    let mut buf = [0; 1024];
+
+    while end.is_none_or(|end| Instant::now() < end) {
+        while let Ok(mut bytes) = input.try_recv() {
+            if options.petscii {
+                bytes.iter_mut().for_each(|b| *b = petscii::from_ascii(*b));
+            }
+            block_on(port.write_all(&bytes, Some(Duration::from_secs(5))))?;
+        }
+        let n = block_on(port.read(&mut buf, Some(Duration::from_millis(20))))?;
+        if n == 0 {
+            continue;
+        }
+        let data = &buf[..n];
+        if let Some(log) = &mut log {
+            log.write_all(data).map_err(io)?;
+        }
+        if options.hex {
+            for b in data {
+                write!(out, "{b:02x} ").map_err(io)?;
+            }
+        } else if options.petscii {
+            write!(out, "{}", petscii::to_text(data)).map_err(io)?;
+        } else {
+            out.write_all(data).map_err(io)?;
+        }
+        out.flush().map_err(io)?;
+    }
+    Ok(())
+}
+
+/// Runs one command. A returned value is the result to report.
+fn run(cli: &Cli) -> Result<Option<Value>> {
+    let timeout = Duration::from_secs(cli.timeout.max(1));
+    let open = || Serial::open(&port::find(cli.port.as_deref())?, cli.baud);
+    let mut report = progress();
+
+    let result = match &cli.command {
+        Command::Ports => {
+            let found = port::detect()?;
+            if !cli.json {
+                for c in &found {
+                    println!("{}  {}  {}", c.path, c.product, c.serial_number);
+                }
+                if found.is_empty() {
+                    eprintln!("no Kung Fu Flash found");
+                }
+                return Ok(None);
+            }
+            Value::from(
+                found
+                    .iter()
+                    .map(|c| json!({"port": c.path, "product": c.product, "serial": c.serial_number}))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        Command::Run {
+            file,
+            entry,
+            monitor: stay,
+            options,
+        } => {
+            let program =
+                formats::load_program(&file_name(file), &read_file(file)?, entry.as_deref())?;
+            let mut port = open()?;
+            block_on(launcher::send_prg(
+                &mut port,
+                &program,
+                timeout,
+                &mut report,
+            ))?;
+            let name = petscii::name_to_string(&program.name);
+            eprintln!("started {name} ({} bytes)", program.data.len());
+            if *stay {
+                monitor(&mut port, options)?;
+                return Ok(None);
+            }
+            json!({"name": name, "bytes": program.data.len()})
+        }
+        Command::Helper { ef3usb_prg } => {
+            let program =
+                formats::load_program(&file_name(ef3usb_prg), &read_file(ef3usb_prg)?, None)?;
+            block_on(launcher::send_prg(
+                &mut open()?,
+                &program,
+                timeout,
+                &mut report,
+            ))?;
+            eprintln!("helper started");
+            json!({"bytes": program.data.len()})
+        }
+        Command::Dir { image } => {
+            let data = read_file(image)?;
+            let entries = formats::list(&file_name(image), &data)?;
+            if !cli.json {
+                for e in &entries {
+                    println!(
+                        "{:>4}  {:<18} {}",
+                        e.blocks,
+                        format!("\"{}\"", e.name),
+                        e.kind
+                    );
+                }
+                return Ok(None);
+            }
+            json!({"entries": entries
+                .iter()
+                .map(|e| json!({"name": e.name, "type": e.kind, "blocks": e.blocks, "runnable": e.runnable}))
+                .collect::<Vec<_>>()})
+        }
+        Command::Reset => {
+            let path = port::find(cli.port.as_deref())?;
+            port::reset(&path)?;
+            eprintln!("cartridge restarted");
+            json!({"port": path})
+        }
+        Command::Monitor { options } => {
+            monitor(&mut open()?, options)?;
+            return Ok(None);
+        }
+        Command::SendRaw { file } => {
+            let data = if file.as_os_str() == "-" {
+                let mut data = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut data)
+                    .map_err(|e| Error::Io(e.to_string()))?;
+                data
+            } else {
+                read_file(file)?
+            };
+            block_on(open()?.write_all(&data, Some(timeout)))?;
+            json!({"bytes": data.len()})
+        }
+        Command::RecvRaw {
+            output,
+            count,
+            duration,
+            force,
+        } => {
+            if let Some(path) = output {
+                refuse_overwrite(path, *force)?;
+            }
+            let mut port = open()?;
+            let end = duration.map(|s| Instant::now() + Duration::from_secs(s));
+            let mut data = Vec::new();
+            let mut buf = [0; 1024];
+            let mut last = Instant::now();
+            loop {
+                let left = count.map_or(buf.len(), |c| (c - data.len()).min(buf.len()));
+                if left == 0 || end.is_some_and(|end| Instant::now() >= end) {
+                    break;
+                }
+                let n = block_on(port.read(&mut buf[..left], Some(Duration::from_millis(100))))?;
+                if n > 0 {
+                    data.extend_from_slice(&buf[..n]);
+                    last = Instant::now();
+                } else if end.is_none() && last.elapsed() >= timeout {
+                    if count.is_some() {
+                        return Err(Error::Timeout(format!("only {} bytes arrived", data.len())));
+                    }
+                    break;
+                }
+            }
+            match output {
+                Some(path) => write_file(path, &data)?,
+                None => {
+                    std::io::stdout()
+                        .write_all(&data)
+                        .map_err(|e| Error::Io(e.to_string()))?;
+                    return Ok(None);
+                }
+            }
+            json!({"bytes": data.len()})
+        }
+        Command::Exec { file } => {
+            let program = formats::load_program(&file_name(file), &read_file(file)?, None)?;
+            block_on(helper::execute(
+                &mut open()?,
+                &program,
+                timeout,
+                &mut report,
+            ))?;
+            json!({"bytes": program.data.len()})
+        }
+        Command::Copy { file } => {
+            let files = helper::files_to_copy(&file_name(file), &read_file(file)?)?;
+            block_on(helper::copy(&mut open()?, &files, timeout, &mut report))?;
+            json!({"files": files.len()})
+        }
+        Command::Xfer { dir, p00 } => {
+            fs::create_dir_all(dir).map_err(|e| Error::Io(e.to_string()))?;
+            let mut saved = Vec::new();
+            block_on(helper::xfer(&mut open()?, timeout, &mut report, |file| {
+                let extension = if *p00 { "p00" } else { "prg" };
+                let path = free_path(dir, &petscii::safe_file_name(&file.name), extension);
+                let mut data = Vec::new();
+                if *p00 {
+                    data.extend_from_slice(&formats::p00_header(&file.name));
+                }
+                data.extend_from_slice(&file.data);
+                write_file(&path, &data)?;
+                eprintln!("saved {}", path.display());
+                saved.push(path.display().to_string());
+                Ok(())
+            }))?;
+            json!({"files": saved})
+        }
+        Command::WriteDisk {
+            image,
+            yes,
+            kernal,
+            verify,
+            interleave,
+        } => {
+            if !yes {
+                return Err(Error::Format(
+                    "this overwrites the floppy in the drive; add --yes to continue".into(),
+                ));
+            }
+            let options = WriteOptions {
+                kernal: *kernal,
+                verify: *verify,
+                interleave: *interleave,
+            };
+            let data = read_file(image)?;
+            block_on(helper::write_disk(
+                &mut open()?,
+                &data,
+                options,
+                timeout.max(Duration::from_secs(30)),
+                &mut report,
+            ))?;
+            json!({"bytes": data.len()})
+        }
+        Command::ReadDisk {
+            output,
+            kernal,
+            forty,
+            force,
+        } => {
+            refuse_overwrite(output, *force)?;
+            let format = match formats::extension(&file_name(output)).as_str() {
+                "d64" => ReadFormat::D64 { forty: *forty },
+                "d81" if !*forty => ReadFormat::D81,
+                _ => {
+                    return Err(Error::Format(
+                        "the output must end in .d64, or .d81 without --forty".into(),
+                    ))
+                }
+            };
+            let image = block_on(helper::read_disk(
+                &mut open()?,
+                format,
+                *kernal,
+                timeout.max(Duration::from_secs(30)),
+                &mut report,
+            ))?;
+            write_file(output, &image)?;
+            json!({"file": output.display().to_string(), "bytes": image.len()})
+        }
+        Command::Format { yes, forty } => {
+            if !yes {
+                return Err(Error::Format(
+                    "this erases the floppy in the drive; add --yes to continue".into(),
+                ));
+            }
+            block_on(helper::format(&mut open()?, *forty, timeout))?;
+            json!({"tracks": if *forty { 40 } else { 35 }})
+        }
+        Command::TapWrite { file } => {
+            let data = read_file(file)?;
+            block_on(helper::tap_write(&mut open()?, &data, timeout, &mut report))?;
+            json!({"bytes": data.len()})
+        }
+        Command::TapRead { output, force } => {
+            refuse_overwrite(output, *force)?;
+            let tap = block_on(helper::tap_read(&mut open()?, timeout, &mut report))?;
+            write_file(output, &tap)?;
+            json!({"file": output.display().to_string(), "bytes": tap.len()})
+        }
+        Command::Test => {
+            block_on(helper::test(&mut open()?, timeout, &mut report))?;
+            eprintln!("the link works; restart the C64");
+            json!({})
+        }
+    };
+    Ok(cli.json.then_some(result))
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(&cli) {
+        Ok(result) => {
+            if let Some(result) = result {
+                println!("{}", json!({"ok": true, "result": result}));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if cli.json {
+                println!("{}", json!({"ok": false, "error": e.to_string()}));
+            }
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
