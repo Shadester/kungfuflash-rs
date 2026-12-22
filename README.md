@@ -8,6 +8,10 @@ for the Commodore 64, written in Rust:
 - a web page that does the same from the browser:
   <https://www.shinynewthings.net/kungfuflash-rs/>
 
+![The web page with a disk image listed and output from the C64 in the monitor](docs/screenshot.png)
+
+*The web version, shown with a simulated cartridge.*
+
 > **Status:** not yet tested on a real cartridge. The bytes sent to the C64
 > match the original `ef3usb` client for every command that both have, checked
 > against a simulated C64.
