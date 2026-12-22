@@ -1,0 +1,7 @@
+/target
+/web/pkg
+.DS_Store
+*.prg
+*.d64
+*.d81
+*.tap
