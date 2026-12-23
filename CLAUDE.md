@@ -48,6 +48,10 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   C64, records of `length, address lo, address hi, data` with length 0 ending a
   frame; from the C64, `0` when a frame is stored (and once at start), or
   `$80 | modifiers, PETSCII` for a key.
+- Scrolling: a record with address 0 holds the old row to show in each of the 25
+  rows. The C64 copies the rows to a second screen `$4000` higher (0.11 s),
+  answers `0`, and shows it at the end of the frame. `update()` only does this
+  when it saves enough bytes. Host addresses are always the first screen's.
 - One frame is in flight at a time. Output that arrives meanwhile is merged into
   the next one, so fast output cannot build up lag. The cartridge holds each
   byte until the C64 reads it, so there is no other flow control.

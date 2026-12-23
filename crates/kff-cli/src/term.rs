@@ -3,7 +3,10 @@
 //! them in its memory and sends back key presses.
 //!
 //! Host to C64: records of `length, address, data`; length 0 ends a frame.
-//! C64 to host: 0 when a frame is stored, or `$80 | modifiers, PETSCII`.
+//! Address 0 is a scroll: the data is the old row to show in each row. The C64
+//! answers it before the rest of the frame is sent, as copying takes a while.
+//! C64 to host: 0 when a scroll or a frame is done, or
+//! `$80 | modifiers, PETSCII`.
 
 use crate::font::{self, Glyph};
 use crate::port::{block_on, Serial};
@@ -19,6 +22,10 @@ pub const VIEWER: &[u8] = include_bytes!("../c64/term.prg");
 const ROWS: u16 = 25;
 const BITMAP: usize = 8000;
 const COLOURS: usize = 1000;
+/// Copying the rows takes the C64 about a tenth of a second, so a scroll has to
+/// save this many bytes. Up to about 3000 it is slower than sending them, but
+/// the new screen then appears at once instead of piece by piece.
+const SCROLL_GAIN: usize = 1000;
 const BITMAP_ADDRESS: u16 = 0x2000;
 const COLOURS_ADDRESS: u16 = 0x0400;
 
@@ -222,6 +229,58 @@ fn diff(old: &Frame, new: &Frame) -> Vec<u8> {
     out
 }
 
+/// The old row to show in each row.
+type Rows = [u8; ROWS as usize];
+
+/// The bitmap and the colours of a row.
+fn row(frame: &Frame, row: usize) -> (&[u8], &[u8]) {
+    (
+        &frame[row * 320..][..320],
+        &frame[BITMAP + row * 40..][..40],
+    )
+}
+
+/// For each row of `new` the most similar row of `old`, so that any part of the
+/// screen can scroll in any direction.
+fn similar_rows(old: &Frame, new: &Frame) -> Rows {
+    let differences = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    std::array::from_fn(|to| {
+        let (bitmap, colours) = row(new, to);
+        (0..ROWS as u8)
+            .min_by_key(|&from| {
+                let (b, c) = row(old, usize::from(from));
+                let count = differences(b, bitmap) + differences(c, colours);
+                (count, usize::from(from) != to)
+            })
+            .unwrap_or(to as u8)
+    })
+}
+
+/// What the C64 does with a scroll.
+fn scroll(old: &Frame, rows: &Rows) -> Frame {
+    let mut out = *old;
+    for (to, &from) in rows.iter().enumerate() {
+        let (bitmap, colours) = row(old, usize::from(from));
+        out[to * 320..][..320].copy_from_slice(bitmap);
+        out[BITMAP + to * 40..][..40].copy_from_slice(colours);
+    }
+    out
+}
+
+/// The scroll, if it is worth it, and then the records that turn `old` into
+/// `new`.
+fn update(old: &Frame, new: &Frame) -> (Option<Rows>, Vec<u8>) {
+    let records = diff(old, new);
+    if records.len() > SCROLL_GAIN {
+        let rows = similar_rows(old, new);
+        let rest = diff(&scroll(old, &rows), new);
+        if rest.len() + SCROLL_GAIN < records.len() {
+            return (Some(rows), rest);
+        }
+    }
+    (None, records)
+}
+
 const SHIFT: u8 = 1;
 const COMMODORE: u8 = 2;
 const CONTROL: u8 = 4;
@@ -346,6 +405,8 @@ pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duratio
     let mut shown = blank_frame();
     // The viewer reports 0 once it is ready, just like after a frame.
     let mut waiting = Some(Instant::now());
+    // The rest of a frame that began with a scroll.
+    let mut rest: Option<Vec<u8>> = None;
     let mut modifiers = None;
     let mut changed = true;
     let mut ended = false;
@@ -401,12 +462,23 @@ pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duratio
             continue;
         }
 
+        if let Some(rest) = rest.take() {
+            block_on(port.write_all(&rest, Some(timeout)))?;
+            waiting = Some(Instant::now());
+            continue;
+        }
+
         if changed {
             changed = false;
             let new = render(parser.screen());
-            let mut frame = diff(&shown, &new);
-            if !frame.is_empty() {
+            let (rows, mut frame) = update(&shown, &new);
+            if rows.is_some() || !frame.is_empty() {
                 frame.push(0);
+                if let Some(rows) = rows {
+                    let mut record = vec![rows.len() as u8, 0, 0];
+                    record.extend_from_slice(&rows);
+                    rest = Some(std::mem::replace(&mut frame, record));
+                }
                 block_on(port.write_all(&frame, Some(timeout)))?;
                 shown = new;
                 waiting = Some(Instant::now());
@@ -479,6 +551,33 @@ mod tests {
         let records = diff(&frame, &new);
         apply(&mut frame, &records);
         assert!(frame == new);
+    }
+
+    #[test]
+    fn scrolling_sends_only_what_is_new() {
+        let line = |i: usize| format!("{:06} ", i * i * 7919 % 1_000_000).repeat(10);
+        let lines = |from: usize| (from..from + 24).map(line).collect::<Vec<_>>().join("\r\n");
+        // The last row is a status line that stays.
+        let page = |from| screen(80, &format!("{}\x1b[25;1H\x1b[7mstatus", lines(from)));
+        let old = page(10);
+        for from in [9, 11, 13] {
+            let new = page(from);
+            let (rows, rest) = update(&old, &new);
+            let rows = rows.expect("a scroll");
+            assert_eq!(rows[24], 24);
+            assert_eq!(usize::from(rows[12]), 12 + from - 10);
+            assert!(rest.len() * 3 < diff(&old, &new).len());
+            let mut frame = scroll(&old, &rows);
+            apply(&mut frame, &rest);
+            assert!(frame == new);
+        }
+    }
+
+    #[test]
+    fn small_changes_do_not_scroll() {
+        let (rows, records) = update(&screen(80, "$ l"), &screen(80, "$ ls"));
+        assert!(rows.is_none());
+        assert!(!records.is_empty());
     }
 
     #[test]

@@ -2,7 +2,10 @@
 ; The host draws; this stores what it sends and reports key presses.
 ;
 ; Host to C64: records of length, address, data; length 0 ends a frame.
-; C64 to host: 0 when a frame is stored, or $80 | modifiers, PETSCII.
+; Address 0 is a scroll: the data is the old row to show in each of the 25
+; rows. The rows are copied to a second screen $4000 higher, which the rest of
+; the frame changes and its end shows. Addresses are always the first screen's.
+; C64 to host: 0 when a scroll or a frame is done, or $80 | modifiers, PETSCII.
 ;
 ;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ term.s -o term.prg && rm term.o
 ;
@@ -26,9 +29,12 @@ GETIN   = $ffe4
 
 SCREEN  = $0400         ; colours in bitmap mode
 BITMAP  = $2000
+OTHER   = $40           ; high byte distance between the two screens
+ROWS    = 25
 
 dest    = $fb
 length  = $fd
+source  = $fe
 
 start:
         sei
@@ -40,7 +46,13 @@ start:
         sta RPTFLG
         sta MODE
 
+        lda $dd00               ; show the first screen
+        ora #3
+        sta $dd00
+
         lda #0                  ; black, and clear $2000-$3fff
+        sta screen
+        sta flip
         sta $d020
         sta $d021
         sta dest
@@ -105,12 +117,23 @@ main:
 record:
         jsr get
         bne data
-        jsr put                 ; A is 0: the frame is stored
+        lda flip
+        beq stored
+        dec flip
+border: lda $d011               ; switch below the picture
+        bpl border
+        lda $dd00
+        eor #1
+        sta $dd00
+        lda #0
+stored: jsr put
         jmp main
 data:   sta length
         jsr get
         sta dest
         jsr get
+        beq scroll
+        ora screen
         sta dest+1
         ldy #0
 copy:   jsr get
@@ -118,6 +141,93 @@ copy:   jsr get
         iny
         cpy length
         bne copy
+        jmp main
+
+; Copy each row from the screen in use to the other one, and use that.
+scroll: tay                     ; A is 0
+order:  jsr get                 ; all of it first: copying is slow
+        sta rows,y
+        iny
+        cpy #ROWS
+        bne order
+
+        lda screen
+        eor #OTHER
+        sta hidden
+        ldy #0
+row:    sty length
+        lda bitmap_lo,y
+        sta dest
+        lda bitmap_hi,y
+        ora hidden
+        sta dest+1
+        lda colours_lo,y
+        sta colours+4
+        lda colours_hi,y
+        ora hidden
+        sta colours+5
+        lda rows,y
+        tay
+        lda bitmap_lo,y
+        sta source
+        lda bitmap_hi,y
+        ora screen
+        sta source+1
+        lda colours_lo,y
+        sta colours+1
+        lda colours_hi,y
+        ora screen
+        sta colours+2
+
+        ldx #0                  ; the addresses of the eight parts of a row
+part:   lda source
+        sta parts+1,x
+        clc
+        adc #40
+        sta source
+        lda source+1
+        sta parts+2,x
+        adc #0
+        sta source+1
+        lda dest
+        sta parts+4,x
+        clc
+        adc #40
+        sta dest
+        lda dest+1
+        sta parts+5,x
+        adc #0
+        sta dest+1
+        txa
+        clc
+        adc #6
+        tax
+        cpx #48
+        bne part
+
+        ldx #39
+parts:
+.repeat 8
+        lda $ffff,x
+        sta $ffff,x
+.endrepeat
+colours:
+        lda $ffff,x
+        sta $ffff,x
+        dex
+        bpl parts
+
+        ldy length
+        iny
+        cpy #ROWS
+        beq copied
+        jmp row
+
+copied: lda hidden
+        sta screen
+        inc flip
+        lda #0
+        jsr put
         jmp main
 
 ; Wait for a byte. Z is set if it is 0.
@@ -151,3 +261,25 @@ wait:   lda ACIA_STATUS
         rts
 
 ignore: rti
+
+bitmap_lo:
+.repeat ROWS, i
+        .byte <(BITMAP + i * 320)
+.endrepeat
+bitmap_hi:
+.repeat ROWS, i
+        .byte >(BITMAP + i * 320)
+.endrepeat
+colours_lo:
+.repeat ROWS, i
+        .byte <(SCREEN + i * 40)
+.endrepeat
+colours_hi:
+.repeat ROWS, i
+        .byte >(SCREEN + i * 40)
+.endrepeat
+
+screen: .byte 0                 ; the one records go to: 0 or OTHER
+hidden: .byte 0                 ; the other one, while copying
+flip:   .byte 0                 ; 1: show `screen` at the end of the frame
+rows:   .res ROWS
