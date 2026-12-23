@@ -84,6 +84,15 @@ const BOXES: &[(&str, u8)] = &[
     ("┼┽┾┿╀╁╂╃╄╅╆╇╈╉╊╋╪╫╬", 1 | 2 | 4 | 8),
 ];
 
+/// The characters after ASCII that the C64 can draw by code. Any others are sent
+/// as pixels, so these are only the common ones.
+const COMMON: &str = "─│┌┐└┘├┤┬┴┼╭╮╰╯█▀▄▌▐░▒▓●·…⎿❯✓→↑↓■";
+
+/// Up to 128 characters with codes.
+pub fn coded() -> impl Iterator<Item = char> {
+    (' '..='~').chain(COMMON.chars())
+}
+
 fn unpack(bits: u32) -> Glyph {
     std::array::from_fn(|row| (bits >> (28 - 4 * row) & 0xf) as u8)
 }
@@ -197,6 +206,11 @@ mod tests {
     fn printable_ascii_is_distinct() {
         let all: std::collections::HashSet<Glyph> = (' '..='~').map(glyph).collect();
         assert_eq!(all.len(), 95);
+    }
+
+    #[test]
+    fn codes_fit() {
+        assert!(coded().count() <= 128);
     }
 
     #[test]

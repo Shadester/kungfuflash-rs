@@ -50,8 +50,16 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   `$80 | modifiers, PETSCII` for a key.
 - Scrolling: a record with address 0 holds the old row to show in each of the 25
   rows. The C64 copies the rows to a second screen `$4000` higher (0.11 s),
-  answers `0`, and shows it at the end of the frame. `update()` only does this
-  when it saves enough bytes. Host addresses are always the first screen's.
+  shows it at once and answers `0`; the new rows then fill in, so a slow link
+  does not look stuck. `update()` only does this when it saves enough bytes.
+  Host addresses are always the first screen's.
+- Text: at the start the host stores the font at `$1000`. A record with bit 7 of
+  the address set then draws cells from two character codes each, instead of
+  eight bytes of pixels. `diff()` picks the faster one by `cycles()`, so change
+  that when the loops in `term.s` change. Characters outside `font::coded()`,
+  and the cursor, go as pixels.
+- The C64 must not wait to send a key: the 6551 in VICE loses bytes that arrive
+  meanwhile, and every record after a lost byte is garbage.
 - One frame is in flight at a time. Output that arrives meanwhile is merged into
   the next one, so fast output cannot build up lag. The cartridge holds each
   byte until the C64 reads it, so there is no other flow control.

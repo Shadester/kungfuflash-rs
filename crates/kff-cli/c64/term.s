@@ -3,8 +3,12 @@
 ;
 ; Host to C64: records of length, address, data; length 0 ends a frame.
 ; Address 0 is a scroll: the data is the old row to show in each of the 25
-; rows. The rows are copied to a second screen $4000 higher, which the rest of
-; the frame changes and its end shows. Addresses are always the first screen's.
+; rows. The rows are copied to a second screen $4000 higher, which is shown at
+; once and then changed by the rest of the frame. Addresses are always the first
+; screen's.
+; With bit 7 of the address set, length counts 8x8 cells and the data is two
+; character codes for each: the left half, then the right half plus $80. The
+; host stores the font for this at FONT, like any other data.
 ; C64 to host: 0 when a scroll or a frame is done, or $80 | modifiers, PETSCII.
 ;
 ;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ term.s -o term.prg && rm term.o
@@ -29,6 +33,7 @@ GETIN   = $ffe4
 
 SCREEN  = $0400         ; colours in bitmap mode
 BITMAP  = $2000
+FONT    = $1000         ; a page for each of the 8 pixel rows, left | right
 OTHER   = $40           ; high byte distance between the two screens
 ROWS    = 25
 
@@ -52,7 +57,6 @@ start:
 
         lda #0                  ; black, and clear $2000-$3fff
         sta screen
-        sta flip
         sta $d020
         sta $d021
         sta dest
@@ -104,44 +108,105 @@ main:
         bit USB_STATUS
         bmi record
 .endif
+; Never wait to send here: the 6551 loses bytes that arrive meanwhile.
+.ifdef ACIA
+        lda ACIA_STATUS
+        and #$10
+        beq main
+.else
+        bit USB_STATUS
+        bvc main
+.endif
+        lda key
+        bne second
         jsr GETIN
         beq main
-        tax
+        sta key
         lda SHFLAG
         ora #$80
         jsr put
-        txa
-        jsr put
+        jmp main
+second: jsr put
+        lda #0
+        sta key
         jmp main
 
 record:
         jsr get
         bne data
-        lda flip
-        beq stored
-        dec flip
-border: lda $d011               ; switch below the picture
-        bpl border
-        lda $dd00
-        eor #1
-        sta $dd00
-        lda #0
-stored: jsr put
+        jsr done                ; the frame is stored
         jmp main
 data:   sta length
         jsr get
         sta dest
         jsr get
-        beq scroll
+        beq far
+        bmi text
         ora screen
         sta dest+1
         ldy #0
-copy:   jsr get
+copy:
+.ifdef ACIA
+        jsr get
+.else
+        bit USB_STATUS          ; get, but inline: this loop sets the speed
+        bpl copy
+        lda USB_DATA
+.endif
         sta (dest),y
         iny
         cpy length
         bne copy
         jmp main
+
+far:    jmp scroll
+
+; Draw characters. The stores are changed for each cell, which never crosses a
+; page, as cells are eight bytes.
+text:   and #$7f
+        ora screen
+.repeat 8, i
+        sta stores+8+9*i
+.endrepeat
+        clc
+cell:
+.ifdef ACIA
+        jsr get
+        tax
+        jsr get
+        tay
+        clc
+.else
+        bit USB_STATUS
+        bpl cell
+        ldx USB_DATA
+right:  bit USB_STATUS
+        bpl right
+        ldy USB_DATA
+.endif
+        lda dest                ; carry is clear here
+.repeat 8, i
+        sta stores+7+9*i
+        adc #1
+.endrepeat
+        sta dest                ; carry is set if the next cell is in a new page
+stores:
+.repeat 8, i
+        lda FONT+$100*i,x
+        ora FONT+$100*i,y
+        sta $ffff
+.endrepeat
+        bcs page
+next:   dec length
+        beq drawn
+        jmp cell
+drawn:  jmp main
+page:
+.repeat 8, i
+        inc stores+8+9*i
+.endrepeat
+        clc
+        bcc next
 
 ; Copy each row from the screen in use to the other one, and use that.
 scroll: tay                     ; A is 0
@@ -225,9 +290,12 @@ colours:
 
 copied: lda hidden
         sta screen
-        inc flip
-        lda #0
-        jsr put
+border: lda $d011               ; switch below the picture
+        bpl border
+        lda $dd00
+        eor #1
+        sta $dd00
+        jsr done
         jmp main
 
 ; Wait for a byte. Z is set if it is 0.
@@ -243,6 +311,14 @@ get:
         lda USB_DATA
 .endif
         rts
+
+; Send 0, but not between the two bytes of a key.
+done:   lda key
+        beq zero
+        jsr put
+        lda #0
+        sta key
+zero:                           ; and on to put
 
 ; Send A. Keeps A and X.
 put:
@@ -279,7 +355,7 @@ colours_hi:
         .byte >(SCREEN + i * 40)
 .endrepeat
 
-screen: .byte 0                 ; the one records go to: 0 or OTHER
+screen: .byte 0                 ; the one shown and changed: 0 or OTHER
 hidden: .byte 0                 ; the other one, while copying
-flip:   .byte 0                 ; 1: show `screen` at the end of the frame
+key:    .byte 0                 ; still to send after its modifiers
 rows:   .res ROWS

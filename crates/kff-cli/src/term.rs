@@ -22,12 +22,15 @@ pub const VIEWER: &[u8] = include_bytes!("../c64/term.prg");
 const ROWS: u16 = 25;
 const BITMAP: usize = 8000;
 const COLOURS: usize = 1000;
-/// Copying the rows takes the C64 about a tenth of a second, so a scroll has to
-/// save this many bytes. Up to about 3000 it is slower than sending them, but
-/// the new screen then appears at once instead of piece by piece.
-const SCROLL_GAIN: usize = 1000;
+/// Copying the rows takes the C64 about 110 000 cycles. A scroll that saves less
+/// still moves the text sooner than sending it, but one that saves fewer cycles
+/// than this is not worth it.
+const SCROLL_GAIN: usize = 36_000;
 const BITMAP_ADDRESS: u16 = 0x2000;
 const COLOURS_ADDRESS: u16 = 0x0400;
+const FONT_ADDRESS: u16 = 0x1000;
+/// Marks the address of a record with character codes.
+const TEXT: u16 = 0x8000;
 
 /// The bitmap followed by the colour of every 8x8 cell.
 type Frame = [u8; BITMAP + COLOURS];
@@ -149,8 +152,9 @@ fn pair(left: Character, right: Character) -> (Glyph, u8) {
         (left, right)
     };
     let bg = main.bg;
-    // With nothing to draw, the two colours are the two backgrounds.
-    let fg = if main.blank() && other.blank() {
+    // With nothing to draw, the two colours are the two backgrounds. If those are
+    // the same, keep the text colour, so that typing there changes no colours.
+    let fg = if main.blank() && other.blank() && other.bg != bg {
         other.bg
     } else {
         main.fg
@@ -195,37 +199,122 @@ fn render(screen: &vt100::Screen) -> Frame {
     frame
 }
 
-/// The records that turn `old` into `new`.
-fn diff(old: &Frame, new: &Frame) -> Vec<u8> {
-    let mut out = Vec::new();
-    let regions = [
-        (BITMAP, COLOURS, COLOURS_ADDRESS),
-        (0, BITMAP, BITMAP_ADDRESS),
-    ];
-    for (start, length, address) in regions {
-        let old = &old[start..start + length];
-        let new = &new[start..start + length];
-        let mut i = 0;
-        while i < length {
-            if old[i] == new[i] {
-                i += 1;
-                continue;
-            }
-            // Short unchanged gaps cost less than a new record header.
-            let mut end = i + 1;
-            let mut j = end;
-            while j < length && j - i < 255 && j - end < 3 {
-                if old[j] != new[j] {
-                    end = j + 1;
-                }
-                j += 1;
-            }
-            out.push((end - i) as u8);
-            out.extend_from_slice(&(address + i as u16).to_le_bytes());
-            out.extend_from_slice(&new[i..end]);
-            i = end;
+/// The font as the C64 has it: the left halves of cells, then the right halves.
+struct Font([Glyph; 256]);
+
+impl Font {
+    fn new(columns: u16) -> Self {
+        let mut halves = [[0; 8]; 256];
+        for (code, c) in font::coded().enumerate() {
+            let glyph = font::glyph(c);
+            let (left, right) = if columns > 40 {
+                (glyph.map(|bits| bits << 4), glyph)
+            } else {
+                let wide = glyph.map(stretch);
+                (wide.map(|bits| bits & 0xf0), wide.map(|bits| bits & 0x0f))
+            };
+            halves[code] = left;
+            halves[code + 128] = right;
         }
+        Self(halves)
     }
+
+    /// The records that store the font, a page for each row of pixels.
+    fn records(&self) -> Vec<u8> {
+        let bytes: Vec<u8> = (0..8).flat_map(|y| self.0.map(|half| half[y])).collect();
+        let mut out = Vec::new();
+        literals(&vec![!0; bytes.len()], &bytes, FONT_ADDRESS, &mut out);
+        out
+    }
+
+    /// The codes that draw a cell, if there are any.
+    fn codes(&self, cell: &[u8]) -> Option<[u8; 2]> {
+        let find = |from: usize, mask: u8| {
+            let same = |half: &Glyph| half.iter().zip(cell).all(|(a, b)| *a == b & mask);
+            let at = self.0[from..from + 128].iter().position(same)?;
+            Some((from + at) as u8)
+        };
+        Some([find(0, 0xf0)?, find(128, 0x0f)?])
+    }
+}
+
+/// Adds the records with the bytes that differ. `address` is that of the first.
+fn literals(old: &[u8], new: &[u8], address: u16, out: &mut Vec<u8>) {
+    let mut i = 0;
+    while i < new.len() {
+        if old[i] == new[i] {
+            i += 1;
+            continue;
+        }
+        // Short unchanged gaps cost less than a new record header.
+        let mut end = i + 1;
+        let mut j = end;
+        while j < new.len() && j - i < 255 && j - end < 3 {
+            if old[j] != new[j] {
+                end = j + 1;
+            }
+            j += 1;
+        }
+        out.push((end - i) as u8);
+        out.extend_from_slice(&(address + i as u16).to_le_bytes());
+        out.extend_from_slice(&new[i..end]);
+        i = end;
+    }
+}
+
+/// About how many cycles the C64 needs for records, counted from `term.s`.
+fn cycles(mut records: &[u8]) -> usize {
+    let mut sum = 0;
+    while let [length, _, hi, rest @ ..] = records {
+        let n = usize::from(*length);
+        let (size, cost) = if hi & 0x80 != 0 {
+            (2 * n, 140 + 184 * n)
+        } else {
+            (n, 100 + 24 * n)
+        };
+        sum += cost;
+        records = &rest[size..];
+    }
+    sum
+}
+
+/// The records that turn `old` into `new`. Each run of changed cells goes as
+/// character codes or as pixels, whichever is faster.
+fn diff(font: &Font, old: &Frame, new: &Frame) -> Vec<u8> {
+    let mut out = Vec::new();
+    literals(&old[BITMAP..], &new[BITMAP..], COLOURS_ADDRESS, &mut out);
+
+    let mut old = *old;
+    let mut cell = 0;
+    while cell < COLOURS {
+        let mut codes = Vec::new();
+        for i in (cell..COLOURS).take(255) {
+            let at = i * 8..i * 8 + 8;
+            if old[at.clone()] == new[at.clone()] {
+                break;
+            }
+            let Some(pair) = font.codes(&new[at]) else {
+                break;
+            };
+            codes.extend_from_slice(&pair);
+        }
+        let n = codes.len() / 2;
+        if n > 0 {
+            let at = cell * 8..(cell + n) * 8;
+            let address = BITMAP_ADDRESS + at.start as u16;
+            let mut text = vec![n as u8];
+            text.extend_from_slice(&(address | TEXT).to_le_bytes());
+            text.extend_from_slice(&codes);
+            let mut pixels = Vec::new();
+            literals(&old[at.clone()], &new[at.clone()], address, &mut pixels);
+            if cycles(&text) < cycles(&pixels) {
+                out.extend_from_slice(&text);
+                old[at.clone()].copy_from_slice(&new[at]);
+            }
+        }
+        cell += n.max(1);
+    }
+    literals(&old[..BITMAP], &new[..BITMAP], BITMAP_ADDRESS, &mut out);
     out
 }
 
@@ -269,12 +358,12 @@ fn scroll(old: &Frame, rows: &Rows) -> Frame {
 
 /// The scroll, if it is worth it, and then the records that turn `old` into
 /// `new`.
-fn update(old: &Frame, new: &Frame) -> (Option<Rows>, Vec<u8>) {
-    let records = diff(old, new);
-    if records.len() > SCROLL_GAIN {
+fn update(font: &Font, old: &Frame, new: &Frame) -> (Option<Rows>, Vec<u8>) {
+    let records = diff(font, old, new);
+    if cycles(&records) > SCROLL_GAIN {
         let rows = similar_rows(old, new);
-        let rest = diff(&scroll(old, &rows), new);
-        if rest.len() + SCROLL_GAIN < records.len() {
+        let rest = diff(font, &scroll(old, &rows), new);
+        if cycles(&rest) + SCROLL_GAIN < cycles(&records) {
             return (Some(rows), rest);
         }
     }
@@ -402,11 +491,13 @@ pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duratio
     });
 
     let mut parser = vt100::Parser::new_with_callbacks(ROWS, columns, 0, Replies::default());
+    let font = Font::new(columns);
     let mut shown = blank_frame();
     // The viewer reports 0 once it is ready, just like after a frame.
     let mut waiting = Some(Instant::now());
     // The rest of a frame that began with a scroll.
     let mut rest: Option<Vec<u8>> = None;
+    let mut font_sent = false;
     let mut modifiers = None;
     let mut changed = true;
     let mut ended = false;
@@ -462,6 +553,15 @@ pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duratio
             continue;
         }
 
+        if !font_sent {
+            font_sent = true;
+            let mut records = font.records();
+            records.push(0);
+            block_on(port.write_all(&records, Some(timeout)))?;
+            waiting = Some(Instant::now());
+            continue;
+        }
+
         if let Some(rest) = rest.take() {
             block_on(port.write_all(&rest, Some(timeout)))?;
             waiting = Some(Instant::now());
@@ -471,7 +571,7 @@ pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duratio
         if changed {
             changed = false;
             let new = render(parser.screen());
-            let (rows, mut frame) = update(&shown, &new);
+            let (rows, mut frame) = update(&font, &shown, &new);
             if rows.is_some() || !frame.is_empty() {
                 frame.push(0);
                 if let Some(rows) = rows {
@@ -512,10 +612,23 @@ mod tests {
     }
 
     /// What `c64/term.s` does with the records.
-    fn apply(frame: &mut Frame, mut records: &[u8]) {
+    fn apply(font: &Font, frame: &mut Frame, mut records: &[u8]) {
         while let [length, lo, hi, rest @ ..] = records {
-            let (data, rest) = rest.split_at(usize::from(*length));
             let address = u16::from_le_bytes([*lo, *hi]);
+            if address & TEXT != 0 {
+                let (codes, rest) = rest.split_at(usize::from(*length) * 2);
+                let at = usize::from((address & !TEXT) - BITMAP_ADDRESS);
+                assert!(at % 8 == 0 && at + codes.len() * 4 <= BITMAP);
+                for (cell, pair) in frame[at..].chunks_mut(8).zip(codes.chunks(2)) {
+                    let [left, right] = [pair[0], pair[1]].map(|c| font.0[usize::from(c)]);
+                    for y in 0..8 {
+                        cell[y] = left[y] | right[y];
+                    }
+                }
+                records = rest;
+                continue;
+            }
+            let (data, rest) = rest.split_at(usize::from(*length));
             let at = if address >= BITMAP_ADDRESS {
                 let at = usize::from(address - BITMAP_ADDRESS);
                 assert!(at + data.len() <= BITMAP);
@@ -535,21 +648,35 @@ mod tests {
     #[test]
     fn records_turn_one_frame_into_another() {
         let mut frame = blank_frame();
-        for text in ["hello", "\x1b[2J\x1b[41mred\x1b[25;80Hx", "\x1b[2J"] {
-            let new = screen(80, text);
-            let records = diff(&frame, &new);
-            apply(&mut frame, &records);
-            assert!(frame == new);
+        for columns in [80, 40] {
+            let font = Font::new(columns);
+            let full = "Wide text ⣿ ".repeat(200);
+            for text in ["hello", "\x1b[41mred\x1b[25;40Hx", &full, "\x1b[2J"] {
+                let new = screen(columns, text);
+                let records = diff(&font, &frame, &new);
+                apply(&font, &mut frame, &records);
+                assert!(frame == new);
+            }
+            assert!(diff(&font, &frame, &frame).is_empty());
         }
-        assert!(diff(&frame, &frame).is_empty());
+    }
+
+    #[test]
+    fn text_goes_as_character_codes() {
+        for columns in [80, 40] {
+            let new = screen(columns, &"#".repeat(usize::from(columns)));
+            let records = diff(&Font::new(columns), &blank_frame(), &new);
+            assert_eq!(records.len(), 3 + 2 * 40);
+        }
     }
 
     #[test]
     fn a_full_change_stays_within_the_c64_screen() {
         let new = [0x55; BITMAP + COLOURS];
         let mut frame = blank_frame();
-        let records = diff(&frame, &new);
-        apply(&mut frame, &records);
+        let font = Font::new(80);
+        let records = diff(&font, &frame, &new);
+        apply(&font, &mut frame, &records);
         assert!(frame == new);
     }
 
@@ -559,23 +686,24 @@ mod tests {
         let lines = |from: usize| (from..from + 24).map(line).collect::<Vec<_>>().join("\r\n");
         // The last row is a status line that stays.
         let page = |from| screen(80, &format!("{}\x1b[25;1H\x1b[7mstatus", lines(from)));
+        let font = Font::new(80);
         let old = page(10);
         for from in [9, 11, 13] {
             let new = page(from);
-            let (rows, rest) = update(&old, &new);
+            let (rows, rest) = update(&font, &old, &new);
             let rows = rows.expect("a scroll");
             assert_eq!(rows[24], 24);
             assert_eq!(usize::from(rows[12]), 12 + from - 10);
-            assert!(rest.len() * 3 < diff(&old, &new).len());
+            assert!(cycles(&rest) * 3 < cycles(&diff(&font, &old, &new)));
             let mut frame = scroll(&old, &rows);
-            apply(&mut frame, &rest);
+            apply(&font, &mut frame, &rest);
             assert!(frame == new);
         }
     }
 
     #[test]
     fn small_changes_do_not_scroll() {
-        let (rows, records) = update(&screen(80, "$ l"), &screen(80, "$ ls"));
+        let (rows, records) = update(&Font::new(80), &screen(80, "$ l"), &screen(80, "$ ls"));
         assert!(rows.is_none());
         assert!(!records.is_empty());
     }
