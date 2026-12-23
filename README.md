@@ -144,6 +144,23 @@ It is easiest to read on a sharp picture; over composite video, try
 Anyone at the C64 keyboard can use your account while a session runs. When the
 command exits, run `kff reset` to get the launcher back.
 
+### Start it from the SD card
+
+The cartridge starts the last selected program again at power-on. Copy
+[`term.prg`](crates/kff-cli/c64/term.prg) to the SD card, press SHIFT+RETURN on
+it in the launcher and choose *Load*. Then let the computer wait for the C64:
+
+```sh
+while true; do kff term --no-load; sleep 2; done
+```
+
+`--no-load` connects to the viewer that already runs, also after an earlier
+session. Stop the loop before you use the launcher, because the byte it sends
+makes the launcher wait for a program from USB. Do not run `kff reset` between
+sessions; it opens the launcher.
+
+### Keys
+
 | C64 | Sends |
 |---|---|
 | RUN/STOP or ← | Esc |

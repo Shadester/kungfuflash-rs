@@ -88,8 +88,8 @@ enum Command {
         /// Screen width
         #[arg(long = "cols", default_value = "80", value_parser = ["40", "80"])]
         columns: String,
-        /// The viewer is already running on the C64
-        #[arg(long, hide = true)]
+        /// The viewer is already running on the C64, for example from the SD card
+        #[arg(long)]
         no_load: bool,
         /// Command and arguments, after --
         #[arg(last = true)]
@@ -491,7 +491,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 block_on(launcher::send_prg(&mut port, &viewer, timeout, &mut report))?;
             }
             let columns = if columns == "40" { 40 } else { 80 };
-            term::run(&mut port, command, columns, timeout)?;
+            term::run(&mut port, command, columns, *no_load, timeout)?;
             json!({})
         }
         Command::Monitor { options } => {

@@ -321,6 +321,12 @@ fn diff(font: &Font, old: &Frame, new: &Frame) -> Vec<u8> {
 /// The old row to show in each row.
 type Rows = [u8; ROWS as usize];
 
+/// Records that blank the screen whatever it shows. The font must be stored.
+fn clear(font: &Font) -> Vec<u8> {
+    let blank = blank_frame();
+    diff(font, &blank.map(|byte| !byte), &blank)
+}
+
 /// The bitmap and the colours of a row.
 fn row(frame: &Frame, row: usize) -> (&[u8], &[u8]) {
     (
@@ -452,7 +458,22 @@ fn pty_error(e: impl std::fmt::Display) -> Error {
 
 /// Runs `command` with the C64 as its terminal, until it exits. The viewer
 /// must have been started on the C64. An empty command starts the shell.
-pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duration) -> Result<()> {
+/// With `resume` the viewer may have served an earlier session.
+pub fn run(
+    port: &mut Serial,
+    command: &[String],
+    columns: u16,
+    resume: bool,
+    timeout: Duration,
+) -> Result<()> {
+    if resume {
+        // Drop keys pressed since the last session. The viewer reports that it
+        // is ready only once, so ask again with an empty frame.
+        let mut old = [0; 64];
+        while block_on(port.read(&mut old, Some(Duration::from_millis(100))))? > 0 {}
+        block_on(port.write_all(&[0], Some(timeout)))?;
+    }
+
     let size = PtySize {
         rows: ROWS,
         cols: columns,
@@ -556,6 +577,9 @@ pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duratio
         if !font_sent {
             font_sent = true;
             let mut records = font.records();
+            if resume {
+                records.extend(clear(&font));
+            }
             records.push(0);
             block_on(port.write_all(&records, Some(timeout)))?;
             waiting = Some(Instant::now());
@@ -658,6 +682,16 @@ mod tests {
                 assert!(frame == new);
             }
             assert!(diff(&font, &frame, &frame).is_empty());
+        }
+    }
+
+    #[test]
+    fn clearing_removes_an_earlier_session() {
+        for columns in [40, 80] {
+            let font = Font::new(columns);
+            let mut frame = screen(columns, "\x1b[31;44mold\x1b[25;1H\x1b[7mtext");
+            apply(&font, &mut frame, &clear(&font));
+            assert!(frame == blank_frame());
         }
     }
 
