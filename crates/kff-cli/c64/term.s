@@ -6,6 +6,7 @@
 ; rows. The rows are copied to a second screen $4000 higher, which is shown at
 ; once and then changed by the rest of the frame. Addresses are always the first
 ; screen's.
+; Address 1 is the border: the data is one byte, its colour.
 ; With bit 7 of the address set, length counts 8x8 cells and the data is two
 ; character codes for each: the left half, then the right half plus $80. The
 ; host stores the font for this at FONT, like any other data.
@@ -159,7 +160,12 @@ copy:
         bne copy
         jmp main
 
-far:    jmp scroll
+far:    lda dest
+        bne edge
+        jmp scroll
+edge:   jsr get
+        sta $d020
+        jmp main
 
 ; Draw characters. The stores are changed for each cell, which never crosses a
 ; page, as cells are eight bytes.

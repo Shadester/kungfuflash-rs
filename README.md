@@ -111,6 +111,7 @@ from it. Start with the launcher showing on the C64:
 kff term                        # your shell
 kff term -- claude              # any command
 kff term --cols 40 -- ssh host  # bigger letters
+kff term --blue                 # light blue on blue, like C64 BASIC
 ```
 
 On Windows the shell is the one in `COMSPEC`, usually `cmd.exe`. If a command

@@ -40,7 +40,8 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   keeps cursors and highlights visible.
 - **40x25** (`--cols 40`): the same glyphs with doubled pixels, colours per
   character.
-- Colours: default is light grey on black, bold default text white, dim grey.
+- Colours: default is light grey on black, or light blue on blue with `--blue`
+  (`Theme`). Bold default text is white, dim is grey.
   The 16 ANSI colours map by table, 256-colour and RGB to the nearest C64 colour.
   Inverse swaps the two, underline is the bottom row, and the cursor inverts
   its character.
@@ -53,6 +54,7 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   shows it at once and answers `0`; the new rows then fill in, so a slow link
   does not look stuck. `update()` only does this when it saves enough bytes.
   Host addresses are always the first screen's.
+- Border: a record with address 1 holds its colour.
 - Text: at the start the host stores the font at `$1000`. A record with bit 7 of
   the address set then draws cells from two character codes each, instead of
   eight bytes of pixels. `diff()` picks the faster one by `cycles()`, so change

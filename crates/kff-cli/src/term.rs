@@ -5,6 +5,7 @@
 //! Host to C64: records of `length, address, data`; length 0 ends a frame.
 //! Address 0 is a scroll: the data is the old row to show in each row. The C64
 //! answers it before the rest of the frame is sent, as copying takes a while.
+//! Address 1 is the border: the data is its colour.
 //! C64 to host: 0 when a scroll or a frame is done, or
 //! `$80 | modifiers, PETSCII`.
 
@@ -29,6 +30,8 @@ const SCROLL_GAIN: usize = 36_000;
 const BITMAP_ADDRESS: u16 = 0x2000;
 const COLOURS_ADDRESS: u16 = 0x0400;
 const FONT_ADDRESS: u16 = 0x1000;
+/// Not a real address, as the viewer can only store below $8000.
+const BORDER_ADDRESS: u8 = 1;
 /// Marks the address of a record with character codes.
 const TEXT: u16 = 0x8000;
 
@@ -37,14 +40,38 @@ type Frame = [u8; BITMAP + COLOURS];
 
 const BLACK: u8 = 0;
 const WHITE: u8 = 1;
+const BLUE: u8 = 6;
 const DARK_GREY: u8 = 11;
 const GREY: u8 = 12;
+const LIGHT_BLUE: u8 = 14;
 const LIGHT_GREY: u8 = 15;
 
+/// The colours where a program does not choose any.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Theme {
+    text: u8,
+    background: u8,
+    border: u8,
+}
+
 /// What the viewer shows when it starts.
-fn blank_frame() -> Frame {
+pub const DARK: Theme = Theme {
+    text: LIGHT_GREY,
+    background: BLACK,
+    border: BLACK,
+};
+
+/// The colours of the C64 after power-on.
+pub const CLASSIC: Theme = Theme {
+    text: LIGHT_BLUE,
+    background: BLUE,
+    border: LIGHT_BLUE,
+};
+
+/// An empty screen.
+fn blank_frame(theme: Theme) -> Frame {
     let mut frame = [0; BITMAP + COLOURS];
-    frame[BITMAP..].fill(LIGHT_GREY << 4 | BLACK);
+    frame[BITMAP..].fill(theme.text << 4 | theme.background);
     frame
 }
 
@@ -109,11 +136,11 @@ impl Character {
     }
 }
 
-fn character(screen: &vt100::Screen, row: u16, col: u16) -> Character {
+fn character(screen: &vt100::Screen, row: u16, col: u16, theme: Theme) -> Character {
     let mut out = Character {
         glyph: [0; 8],
-        fg: LIGHT_GREY,
-        bg: BLACK,
+        fg: theme.text,
+        bg: theme.background,
     };
     if let Some(cell) = screen.cell(row, col) {
         if let Some(c) = cell.contents().chars().next() {
@@ -122,12 +149,12 @@ fn character(screen: &vt100::Screen, row: u16, col: u16) -> Character {
         if cell.underline() {
             out.glyph[7] = 0xf;
         }
-        let default = if cell.bold() { WHITE } else { LIGHT_GREY };
+        let default = if cell.bold() { WHITE } else { theme.text };
         out.fg = colour(cell.fgcolor(), default);
         if cell.dim() {
             out.fg = GREY;
         }
-        out.bg = colour(cell.bgcolor(), BLACK);
+        out.bg = colour(cell.bgcolor(), theme.background);
         // Two different colours must not become the same one.
         if out.fg == out.bg && cell.fgcolor() != cell.bgcolor() {
             out.fg = if out.bg == BLACK { DARK_GREY } else { BLACK };
@@ -177,18 +204,18 @@ fn stretch(bits: u8) -> u8 {
 }
 
 /// Draws a screen of 25 rows and 40 or 80 columns.
-fn render(screen: &vt100::Screen) -> Frame {
+fn render(screen: &vt100::Screen, theme: Theme) -> Frame {
     let narrow = screen.size().1 > 40;
-    let mut frame = blank_frame();
+    let mut frame = blank_frame(theme);
     for row in 0..ROWS {
         for x in 0..40 {
             let (pixels, colours) = if narrow {
                 pair(
-                    character(screen, row, 2 * x),
-                    character(screen, row, 2 * x + 1),
+                    character(screen, row, 2 * x, theme),
+                    character(screen, row, 2 * x + 1, theme),
                 )
             } else {
-                let c = character(screen, row, x);
+                let c = character(screen, row, x, theme);
                 (c.glyph.map(stretch), c.fg << 4 | c.bg)
             };
             let cell = usize::from(row) * 40 + usize::from(x);
@@ -322,8 +349,8 @@ fn diff(font: &Font, old: &Frame, new: &Frame) -> Vec<u8> {
 type Rows = [u8; ROWS as usize];
 
 /// Records that blank the screen whatever it shows. The font must be stored.
-fn clear(font: &Font) -> Vec<u8> {
-    let blank = blank_frame();
+fn clear(font: &Font, theme: Theme) -> Vec<u8> {
+    let blank = blank_frame(theme);
     diff(font, &blank.map(|byte| !byte), &blank)
 }
 
@@ -463,6 +490,7 @@ pub fn run(
     port: &mut Serial,
     command: &[String],
     columns: u16,
+    theme: Theme,
     resume: bool,
     timeout: Duration,
 ) -> Result<()> {
@@ -513,7 +541,7 @@ pub fn run(
 
     let mut parser = vt100::Parser::new_with_callbacks(ROWS, columns, 0, Replies::default());
     let font = Font::new(columns);
-    let mut shown = blank_frame();
+    let mut shown = blank_frame(theme);
     // The viewer reports 0 once it is ready, just like after a frame.
     let mut waiting = Some(Instant::now());
     // The rest of a frame that began with a scroll.
@@ -577,8 +605,9 @@ pub fn run(
         if !font_sent {
             font_sent = true;
             let mut records = font.records();
-            if resume {
-                records.extend(clear(&font));
+            if resume || theme != DARK {
+                records.extend([1, BORDER_ADDRESS, 0, theme.border]);
+                records.extend(clear(&font, theme));
             }
             records.push(0);
             block_on(port.write_all(&records, Some(timeout)))?;
@@ -594,7 +623,7 @@ pub fn run(
 
         if changed {
             changed = false;
-            let new = render(parser.screen());
+            let new = render(parser.screen(), theme);
             let (rows, mut frame) = update(&font, &shown, &new);
             if rows.is_some() || !frame.is_empty() {
                 frame.push(0);
@@ -629,10 +658,14 @@ mod tests {
     use super::*;
 
     fn screen(columns: u16, output: &str) -> Frame {
+        themed(columns, output, DARK)
+    }
+
+    fn themed(columns: u16, output: &str, theme: Theme) -> Frame {
         let mut parser = vt100::Parser::new(ROWS, columns, 0);
         parser.process(b"\x1b[?25l");
         parser.process(output.as_bytes());
-        render(parser.screen())
+        render(parser.screen(), theme)
     }
 
     /// What `c64/term.s` does with the records.
@@ -671,7 +704,7 @@ mod tests {
 
     #[test]
     fn records_turn_one_frame_into_another() {
-        let mut frame = blank_frame();
+        let mut frame = blank_frame(DARK);
         for columns in [80, 40] {
             let font = Font::new(columns);
             let full = "Wide text ⣿ ".repeat(200);
@@ -690,16 +723,22 @@ mod tests {
         for columns in [40, 80] {
             let font = Font::new(columns);
             let mut frame = screen(columns, "\x1b[31;44mold\x1b[25;1H\x1b[7mtext");
-            apply(&font, &mut frame, &clear(&font));
-            assert!(frame == blank_frame());
+            apply(&font, &mut frame, &clear(&font, CLASSIC));
+            assert!(frame == blank_frame(CLASSIC));
         }
+    }
+
+    #[test]
+    fn a_theme_only_changes_default_colours() {
+        let frame = themed(40, "a\x1b[1mb\x1b[0;31mc\x1b[0;34md\x1b[0;42me", CLASSIC);
+        assert_eq!(frame[BITMAP..][..6], [0xe6, 0x16, 0x26, 0x06, 0xe5, 0xe6]);
     }
 
     #[test]
     fn text_goes_as_character_codes() {
         for columns in [80, 40] {
             let new = screen(columns, &"#".repeat(usize::from(columns)));
-            let records = diff(&Font::new(columns), &blank_frame(), &new);
+            let records = diff(&Font::new(columns), &blank_frame(DARK), &new);
             assert_eq!(records.len(), 3 + 2 * 40);
         }
     }
@@ -707,7 +746,7 @@ mod tests {
     #[test]
     fn a_full_change_stays_within_the_c64_screen() {
         let new = [0x55; BITMAP + COLOURS];
-        let mut frame = blank_frame();
+        let mut frame = blank_frame(DARK);
         let font = Font::new(80);
         let records = diff(&font, &frame, &new);
         apply(&font, &mut frame, &records);
