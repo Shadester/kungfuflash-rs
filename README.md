@@ -108,10 +108,21 @@ kff term -- claude              # any command
 kff term --cols 40 -- ssh host  # bigger letters
 ```
 
-| 80 columns | 40 columns |
-|---|---|
-| <img src="docs/term-80.png" width="384" alt="Colour and character test in 80 columns"> | <img src="docs/term-40.png" width="384" alt="The same test in 40 columns"> |
-| <img src="docs/term-claude.png" width="384" alt="Claude Code asking whether to trust a folder"> | <img src="docs/term-vim.png" width="384" alt="Rust source open in vim"> |
+**80 columns**
+
+![Colour and character test in 80 columns](docs/term-80.png)
+
+**40 columns**
+
+![The same test in 40 columns](docs/term-40.png)
+
+**Claude Code**
+
+![Claude Code asking whether to trust a folder](docs/term-claude.png)
+
+**vim**
+
+![Rust source open in vim](docs/term-vim.png)
 
 *Screenshots from the VICE emulator.*
 
