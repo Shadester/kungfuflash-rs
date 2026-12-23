@@ -3,7 +3,9 @@
 //! Data goes to stdout, progress and messages to stderr, and nothing prompts,
 //! so scripts and agents can use every command.
 
+mod font;
 mod port;
+mod term;
 
 use clap::{Args, Parser, Subcommand};
 use kff_core::helper::{self, ReadFormat, WriteOptions};
@@ -76,6 +78,18 @@ enum Command {
     Dir { image: PathBuf },
     /// Restart the cartridge into its menu
     Reset,
+    /// Use the C64 as a terminal for a command [default: your shell]
+    Term {
+        /// Screen width
+        #[arg(long = "cols", default_value = "80", value_parser = ["40", "80"])]
+        columns: String,
+        /// The viewer is already running on the C64
+        #[arg(long, hide = true)]
+        no_load: bool,
+        /// Command and arguments, after --
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Two-way serial console: stdin to the C64, C64 to stdout
     Monitor {
         #[command(flatten)]
@@ -363,6 +377,20 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             port::reset(&path)?;
             eprintln!("cartridge restarted");
             json!({"port": path})
+        }
+        Command::Term {
+            columns,
+            no_load,
+            command,
+        } => {
+            let mut port = open()?;
+            if !no_load {
+                let viewer = formats::load_program("term.prg", term::VIEWER, None)?;
+                block_on(launcher::send_prg(&mut port, &viewer, timeout, &mut report))?;
+            }
+            let columns = if columns == "40" { 40 } else { 80 };
+            term::run(&mut port, command, columns, timeout)?;
+            json!({})
         }
         Command::Monitor { options } => {
             monitor(&mut open()?, options)?;

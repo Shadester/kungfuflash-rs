@@ -1,0 +1,533 @@
+//! A terminal on the C64. The command runs here in a pseudo terminal, the
+//! screen is drawn here, and the changes are sent to `c64/term.s`, which stores
+//! them in its memory and sends back key presses.
+//!
+//! Host to C64: records of `length, address, data`; length 0 ends a frame.
+//! C64 to host: 0 when a frame is stored, or `$80 | modifiers, PETSCII`.
+
+use crate::font::{self, Glyph};
+use crate::port::{block_on, Serial};
+use kff_core::{Error, Port, Result};
+use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use std::io::{Read, Write};
+use std::sync::mpsc::{self, TryRecvError};
+use std::time::{Duration, Instant};
+
+/// The viewer, built from `c64/term.s`.
+pub const VIEWER: &[u8] = include_bytes!("../c64/term.prg");
+
+const ROWS: u16 = 25;
+const BITMAP: usize = 8000;
+const COLOURS: usize = 1000;
+const BITMAP_ADDRESS: u16 = 0x2000;
+const COLOURS_ADDRESS: u16 = 0x0400;
+
+/// The bitmap followed by the colour of every 8x8 cell.
+type Frame = [u8; BITMAP + COLOURS];
+
+const BLACK: u8 = 0;
+const WHITE: u8 = 1;
+const DARK_GREY: u8 = 11;
+const GREY: u8 = 12;
+const LIGHT_GREY: u8 = 15;
+
+/// What the viewer shows when it starts.
+fn blank_frame() -> Frame {
+    let mut frame = [0; BITMAP + COLOURS];
+    frame[BITMAP..].fill(LIGHT_GREY << 4 | BLACK);
+    frame
+}
+
+/// The nearest C64 colour (Colodore palette).
+fn nearest(r: u8, g: u8, b: u8) -> u8 {
+    const PALETTE: [[u8; 3]; 16] = [
+        [0x00, 0x00, 0x00],
+        [0xff, 0xff, 0xff],
+        [0x81, 0x33, 0x38],
+        [0x75, 0xce, 0xc8],
+        [0x8e, 0x3c, 0x97],
+        [0x56, 0xac, 0x4d],
+        [0x2e, 0x2c, 0x9b],
+        [0xed, 0xf1, 0x71],
+        [0x8e, 0x50, 0x29],
+        [0x55, 0x38, 0x00],
+        [0xc4, 0x6c, 0x71],
+        [0x4a, 0x4a, 0x4a],
+        [0x7b, 0x7b, 0x7b],
+        [0xa9, 0xff, 0x9f],
+        [0x70, 0x6d, 0xeb],
+        [0xb2, 0xb2, 0xb2],
+    ];
+    let distance = |p: &[u8; 3]| {
+        let d = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
+        2 * d(p[0], r) + 4 * d(p[1], g) + 3 * d(p[2], b)
+    };
+    (0..16u8)
+        .min_by_key(|&i| distance(&PALETTE[usize::from(i)]))
+        .unwrap_or(BLACK)
+}
+
+fn colour(c: vt100::Color, default: u8) -> u8 {
+    const ANSI: [u8; 16] = [0, 2, 5, 7, 6, 4, 3, 15, 12, 10, 13, 7, 14, 4, 3, 1];
+    match c {
+        vt100::Color::Default => default,
+        vt100::Color::Idx(i @ 0..=15) => ANSI[usize::from(i)],
+        vt100::Color::Idx(i @ 16..=231) => {
+            let level = |n: u8| [0, 95, 135, 175, 215, 255][usize::from(n)];
+            let i = i - 16;
+            nearest(level(i / 36), level(i / 6 % 6), level(i % 6))
+        }
+        vt100::Color::Idx(i) => {
+            let v = 8 + 10 * (i - 232);
+            nearest(v, v, v)
+        }
+        vt100::Color::Rgb(r, g, b) => nearest(r, g, b),
+    }
+}
+
+/// One character as it should look, four pixels wide.
+#[derive(Clone, Copy)]
+struct Character {
+    glyph: Glyph,
+    fg: u8,
+    bg: u8,
+}
+
+impl Character {
+    fn blank(&self) -> bool {
+        self.glyph == [0; 8]
+    }
+}
+
+fn character(screen: &vt100::Screen, row: u16, col: u16) -> Character {
+    let mut out = Character {
+        glyph: [0; 8],
+        fg: LIGHT_GREY,
+        bg: BLACK,
+    };
+    if let Some(cell) = screen.cell(row, col) {
+        if let Some(c) = cell.contents().chars().next() {
+            out.glyph = font::glyph(c);
+        }
+        if cell.underline() {
+            out.glyph[7] = 0xf;
+        }
+        let default = if cell.bold() { WHITE } else { LIGHT_GREY };
+        out.fg = colour(cell.fgcolor(), default);
+        if cell.dim() {
+            out.fg = GREY;
+        }
+        out.bg = colour(cell.bgcolor(), BLACK);
+        // Two different colours must not become the same one.
+        if out.fg == out.bg && cell.fgcolor() != cell.bgcolor() {
+            out.fg = if out.bg == BLACK { DARK_GREY } else { BLACK };
+        }
+        if cell.inverse() {
+            std::mem::swap(&mut out.fg, &mut out.bg);
+        }
+    }
+    if !screen.hide_cursor() && screen.cursor_position() == (row, col) {
+        out.glyph.iter_mut().for_each(|bits| *bits ^= 0xf);
+    }
+    out
+}
+
+/// Two characters in one 8x8 cell, which only has two colours. A visible
+/// character decides them.
+fn pair(left: Character, right: Character) -> (Glyph, u8) {
+    let right_wins = left.blank() && !right.blank();
+    let (main, other) = if right_wins {
+        (right, left)
+    } else {
+        (left, right)
+    };
+    let bg = main.bg;
+    // With nothing to draw, the two colours are the two backgrounds.
+    let fg = if main.blank() && other.blank() {
+        other.bg
+    } else {
+        main.fg
+    };
+    let reversed = other.bg == fg && other.bg != bg;
+    let pixels: Glyph = other
+        .glyph
+        .map(|bits| if reversed { bits ^ 0xf } else { bits });
+    let (l, r) = if right_wins {
+        (pixels, main.glyph)
+    } else {
+        (main.glyph, pixels)
+    };
+    (std::array::from_fn(|i| l[i] << 4 | r[i]), fg << 4 | bg)
+}
+
+/// Doubles each pixel for the 40 column mode.
+fn stretch(bits: u8) -> u8 {
+    (0..4).fold(0, |out, i| out | ((bits >> i & 1) * 3) << (2 * i))
+}
+
+/// Draws a screen of 25 rows and 40 or 80 columns.
+fn render(screen: &vt100::Screen) -> Frame {
+    let narrow = screen.size().1 > 40;
+    let mut frame = blank_frame();
+    for row in 0..ROWS {
+        for x in 0..40 {
+            let (pixels, colours) = if narrow {
+                pair(
+                    character(screen, row, 2 * x),
+                    character(screen, row, 2 * x + 1),
+                )
+            } else {
+                let c = character(screen, row, x);
+                (c.glyph.map(stretch), c.fg << 4 | c.bg)
+            };
+            let cell = usize::from(row) * 40 + usize::from(x);
+            frame[cell * 8..cell * 8 + 8].copy_from_slice(&pixels);
+            frame[BITMAP + cell] = colours;
+        }
+    }
+    frame
+}
+
+/// The records that turn `old` into `new`.
+fn diff(old: &Frame, new: &Frame) -> Vec<u8> {
+    let mut out = Vec::new();
+    let regions = [
+        (BITMAP, COLOURS, COLOURS_ADDRESS),
+        (0, BITMAP, BITMAP_ADDRESS),
+    ];
+    for (start, length, address) in regions {
+        let old = &old[start..start + length];
+        let new = &new[start..start + length];
+        let mut i = 0;
+        while i < length {
+            if old[i] == new[i] {
+                i += 1;
+                continue;
+            }
+            // Short unchanged gaps cost less than a new record header.
+            let mut end = i + 1;
+            let mut j = end;
+            while j < length && j - i < 255 && j - end < 3 {
+                if old[j] != new[j] {
+                    end = j + 1;
+                }
+                j += 1;
+            }
+            out.push((end - i) as u8);
+            out.extend_from_slice(&(address + i as u16).to_le_bytes());
+            out.extend_from_slice(&new[i..end]);
+            i = end;
+        }
+    }
+    out
+}
+
+const SHIFT: u8 = 1;
+const COMMODORE: u8 = 2;
+const CONTROL: u8 = 4;
+
+/// The bytes a terminal would send for a C64 key.
+fn key(modifiers: u8, petscii: u8, application_cursor: bool) -> Option<Vec<u8>> {
+    // CTRL with a letter gives the control code itself. This comes first, as
+    // some codes are shared with the cursor, HOME and DEL keys.
+    if modifiers & CONTROL != 0 && (1..=0x1f).contains(&petscii) {
+        return Some(vec![petscii]);
+    }
+    let arrow = |letter: u8| vec![0x1b, if application_cursor { b'O' } else { b'[' }, letter];
+    let commodore = modifiers & COMMODORE != 0;
+    let shift = modifiers & SHIFT != 0;
+    let text: &[u8] = match petscii {
+        0x03 | 0x5f => b"\x1b",
+        0x0d => b"\r",
+        // SHIFT+RETURN starts a new line without sending (Alt+Enter).
+        0x8d if shift => b"\x1b\r",
+        0x8d => b"\r",
+        0x14 => b"\x7f",
+        0x94 => b"\x1b[3~",
+        0x11 => return Some(arrow(b'B')),
+        0x91 => return Some(arrow(b'A')),
+        0x1d => return Some(arrow(b'C')),
+        0x9d => return Some(arrow(b'D')),
+        0x13 => b"\x1b[H",
+        0x93 => b"\x1b[F",
+        0x85 => b"\t",
+        0x86 => b"\x1b[Z",
+        0x87 => b"\x1b[5~",
+        0x88 => b"\x1b[6~",
+        0x5b if commodore => b"{",
+        0x5d if commodore => b"}",
+        0xdc if commodore => b"_",
+        0x5c => b"\\",
+        0xdd => b"|",
+        0xde => b"~",
+        0xba => b"`",
+        // The unshifted letters are lower case, the shifted ones upper case.
+        0x41..=0x5a => return Some(vec![petscii + 0x20]),
+        0xc1..=0xda => return Some(vec![petscii - 0x80]),
+        0xa0 => b" ",
+        0x20..=0x5e => return Some(vec![petscii]),
+        _ => return None,
+    };
+    Some(text.to_vec())
+}
+
+/// Answers to the questions programs ask their terminal.
+#[derive(Default)]
+struct Replies(Vec<u8>);
+
+impl vt100::Callbacks for Replies {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        intermediate: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        match (intermediate, first, c) {
+            (None, 5, 'n') => self.0.extend_from_slice(b"\x1b[0n"),
+            (None, 6, 'n') => {
+                let (row, col) = screen.cursor_position();
+                let answer = format!("\x1b[{};{}R", row + 1, col + 1);
+                self.0.extend_from_slice(answer.as_bytes());
+            }
+            (None, 0, 'c') => self.0.extend_from_slice(b"\x1b[?1;2c"),
+            _ => {}
+        }
+    }
+}
+
+fn pty_error(e: impl std::fmt::Display) -> Error {
+    Error::Io(format!("cannot start the command: {e}"))
+}
+
+/// Runs `command` with the C64 as its terminal, until it exits. The viewer
+/// must have been started on the C64. An empty command starts the shell.
+pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duration) -> Result<()> {
+    let size = PtySize {
+        rows: ROWS,
+        cols: columns,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let pty = native_pty_system().openpty(size).map_err(pty_error)?;
+
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let mut builder = CommandBuilder::new(command.first().unwrap_or(&shell));
+    builder.args(command.iter().skip(1));
+    builder.cwd(std::env::current_dir().map_err(pty_error)?);
+    builder.env("TERM", "xterm-256color");
+    builder.env_remove("COLUMNS");
+    builder.env_remove("LINES");
+    let mut child = pty.slave.spawn_command(builder).map_err(pty_error)?;
+    drop(pty.slave);
+
+    let mut reader = pty.master.try_clone_reader().map_err(pty_error)?;
+    let mut writer = pty.master.take_writer().map_err(pty_error)?;
+    // Bounded, so that endless output waits for us instead of filling memory.
+    let (sender, output) = mpsc::sync_channel::<Vec<u8>>(16);
+    std::thread::spawn(move || {
+        let mut buf = [0; 1024];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || sender.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut parser = vt100::Parser::new_with_callbacks(ROWS, columns, 0, Replies::default());
+    let mut shown = blank_frame();
+    // The viewer reports 0 once it is ready, just like after a frame.
+    let mut waiting = Some(Instant::now());
+    let mut modifiers = None;
+    let mut changed = true;
+    let mut ended = false;
+    let mut last_output = Instant::now();
+    let mut buf = [0; 64];
+
+    loop {
+        let mut closed = false;
+        for _ in 0..16 {
+            match output.try_recv() {
+                Ok(bytes) => {
+                    parser.process(&bytes);
+                    changed = true;
+                    last_output = Instant::now();
+                }
+                Err(e) => {
+                    closed = e == TryRecvError::Disconnected;
+                    break;
+                }
+            }
+        }
+
+        // Writing fails once the command is gone, which is noticed below.
+        let replies = std::mem::take(&mut parser.callbacks_mut().0);
+        if !replies.is_empty() {
+            let _ = writer.write_all(&replies);
+        }
+
+        let n = block_on(port.read(&mut buf, Some(Duration::from_millis(10))))?;
+        for &byte in &buf[..n] {
+            match modifiers.take() {
+                Some(m) => {
+                    let application = parser.screen().application_cursor();
+                    if let Some(bytes) = key(m, byte, application) {
+                        let _ = writer.write_all(&bytes);
+                    }
+                }
+                None if byte == 0 => waiting = None,
+                None if byte & 0x80 != 0 => modifiers = Some(byte & 0x7f),
+                None => {}
+            }
+        }
+
+        // Keep reading output while a frame is on its way, but send nothing:
+        // the next frame then holds everything that happened meanwhile.
+        if let Some(since) = waiting {
+            if since.elapsed() > timeout {
+                let _ = child.kill();
+                return Err(Error::Timeout(
+                    "the C64 does not answer; is the viewer still running?".into(),
+                ));
+            }
+            continue;
+        }
+
+        if changed {
+            changed = false;
+            let new = render(parser.screen());
+            let mut frame = diff(&shown, &new);
+            if !frame.is_empty() {
+                frame.push(0);
+                block_on(port.write_all(&frame, Some(timeout)))?;
+                shown = new;
+                waiting = Some(Instant::now());
+            }
+        } else if ended {
+            return Ok(());
+        }
+
+        // A program left running in the background keeps the terminal open,
+        // so silence after the exit ends the session too.
+        if !ended
+            && child.try_wait().map_err(pty_error)?.is_some()
+            && (closed || last_output.elapsed() > Duration::from_millis(500))
+        {
+            parser.process(b"\x1b[0m\x1b[?25l\r\n[session ended]");
+            changed = true;
+            ended = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(columns: u16, output: &str) -> Frame {
+        let mut parser = vt100::Parser::new(ROWS, columns, 0);
+        parser.process(b"\x1b[?25l");
+        parser.process(output.as_bytes());
+        render(parser.screen())
+    }
+
+    /// What `c64/term.s` does with the records.
+    fn apply(frame: &mut Frame, mut records: &[u8]) {
+        while let [length, lo, hi, rest @ ..] = records {
+            let (data, rest) = rest.split_at(usize::from(*length));
+            let address = u16::from_le_bytes([*lo, *hi]);
+            let at = if address >= BITMAP_ADDRESS {
+                let at = usize::from(address - BITMAP_ADDRESS);
+                assert!(at + data.len() <= BITMAP);
+                at
+            } else {
+                let at = usize::from(address - COLOURS_ADDRESS);
+                assert!(at + data.len() <= COLOURS);
+                BITMAP + at
+            };
+            assert!(!data.is_empty());
+            frame[at..at + data.len()].copy_from_slice(data);
+            records = rest;
+        }
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn records_turn_one_frame_into_another() {
+        let mut frame = blank_frame();
+        for text in ["hello", "\x1b[2J\x1b[41mred\x1b[25;80Hx", "\x1b[2J"] {
+            let new = screen(80, text);
+            let records = diff(&frame, &new);
+            apply(&mut frame, &records);
+            assert!(frame == new);
+        }
+        assert!(diff(&frame, &frame).is_empty());
+    }
+
+    #[test]
+    fn a_full_change_stays_within_the_c64_screen() {
+        let new = [0x55; BITMAP + COLOURS];
+        let mut frame = blank_frame();
+        let records = diff(&frame, &new);
+        apply(&mut frame, &records);
+        assert!(frame == new);
+    }
+
+    #[test]
+    fn two_columns_share_a_cell() {
+        let frame = screen(80, "AB");
+        assert_eq!(frame[1], font::glyph('A')[1] << 4 | font::glyph('B')[1]);
+        assert_eq!(frame[BITMAP], 0xf0);
+    }
+
+    #[test]
+    fn a_visible_character_chooses_the_colours() {
+        let frame = screen(80, " \x1b[31mB");
+        assert_eq!(frame[BITMAP], 2 << 4);
+    }
+
+    #[test]
+    fn highlighted_blank_beside_text_stays_visible() {
+        // A character followed by an inverse space, as a drawn cursor.
+        let frame = screen(80, "A\x1b[7m ");
+        assert_eq!(frame[0], 0x0f);
+        assert_eq!(frame[BITMAP], 0xf0);
+        // Two blanks with different backgrounds.
+        let frame = screen(80, "\x1b[41m \x1b[44m ");
+        assert_eq!(frame[0], 0x0f);
+        assert_eq!(frame[BITMAP], 6 << 4 | 2);
+    }
+
+    #[test]
+    fn forty_columns_double_the_pixels() {
+        assert_eq!(stretch(0b1010), 0b1100_1100);
+        let frame = screen(40, "|");
+        assert_eq!(frame[1], stretch(0x4));
+    }
+
+    #[test]
+    fn keys() {
+        let k = |m, c| key(m, c, false);
+        assert_eq!(k(0, 0x41), Some(b"a".to_vec()));
+        assert_eq!(k(SHIFT, 0xc1), Some(b"A".to_vec()));
+        assert_eq!(k(0, 0x03), Some(b"\x1b".to_vec()));
+        assert_eq!(k(CONTROL, 0x03), Some(vec![3]));
+        assert_eq!(k(0, 0x11), Some(b"\x1b[B".to_vec()));
+        assert_eq!(k(CONTROL, 0x11), Some(vec![0x11]));
+        assert_eq!(k(CONTROL, 0x14), Some(vec![0x14]));
+        assert_eq!(k(0, 0x14), Some(vec![0x7f]));
+        assert_eq!(k(COMMODORE, 0x5b), Some(b"{".to_vec()));
+        assert_eq!(k(SHIFT, 0x5b), Some(b"[".to_vec()));
+        assert_eq!(key(0, 0x91, true), Some(b"\x1bOA".to_vec()));
+        assert_eq!(k(0, 0x90), None);
+    }
+
+    #[test]
+    fn answers_a_cursor_position_query() {
+        let mut parser = vt100::Parser::new_with_callbacks(ROWS, 80, 0, Replies::default());
+        parser.process(b"ab\x1b[6n");
+        assert_eq!(parser.callbacks().0, b"\x1b[1;3R");
+    }
+}

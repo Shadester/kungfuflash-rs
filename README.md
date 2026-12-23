@@ -4,7 +4,8 @@ USB tools for the [Kung Fu Flash](https://codeberg.org/KimJorgensen/KungFuFlash)
 and [Kung Fu Flash 2](https://codeberg.org/KimJorgensen/KungFuFlash2) cartridges
 for the Commodore 64, written in Rust:
 
-- `kff`, a command line tool that works well in scripts,
+- `kff`, a command line tool that works well in scripts, and can use the C64
+  as a [terminal](#terminal-on-the-c64),
 - a web page that does the same from the browser:
   <https://www.shinynewthings.net/kungfuflash-rs/>
 
@@ -18,7 +19,21 @@ for the Commodore 64, written in Rust:
 
 ## Install
 
-Needs [Rust](https://rustup.rs) 1.88 or newer.
+With [Homebrew](https://brew.sh) (macOS and Linux):
+
+```sh
+brew install Shadester/tap/kff
+```
+
+With [mise](https://mise.jdx.dev):
+
+```sh
+mise use -g github:Shadester/kungfuflash-rs
+```
+
+Or download an archive from the
+[releases page](https://github.com/Shadester/kungfuflash-rs/releases/latest).
+To build it yourself, with [Rust](https://rustup.rs) 1.88 or newer:
 
 ```sh
 cargo install --git https://github.com/Shadester/kungfuflash-rs kff-cli
@@ -80,6 +95,55 @@ starts it.
 
 `--yes` is required where a floppy gets erased. Existing files are only replaced
 with `--force`.
+
+## Terminal on the C64
+
+`kff term` turns the C64 into the screen and keyboard of a terminal on your
+computer, for example to use [Claude Code](https://claude.com/claude-code)
+from it. Start with the launcher showing on the C64:
+
+```sh
+kff term                        # your shell
+kff term -- claude              # any command
+kff term --cols 40 -- ssh host  # bigger letters
+```
+
+| 80 columns | 40 columns |
+|---|---|
+| <img src="docs/term-80.png" width="384" alt="Colour and character test in 80 columns"> | <img src="docs/term-40.png" width="384" alt="The same test in 40 columns"> |
+| <img src="docs/term-claude.png" width="384" alt="Claude Code asking whether to trust a folder"> | <img src="docs/term-vim.png" width="384" alt="Rust source open in vim"> |
+
+*Screenshots from the VICE emulator.*
+
+The command runs on your computer, which draws the screen and sends what
+changed; the C64 shows it and sends key presses back. 80 columns (the default)
+uses a 4 pixel wide font, and each pair of characters shares its two colours.
+It is easiest to read on a sharp picture; over composite video, try
+`--cols 40`.
+
+Anyone at the C64 keyboard can use your account while a session runs. When the
+command exits, run `kff reset` to get the launcher back.
+
+| C64 | Sends |
+|---|---|
+| RUN/STOP or ← | Esc |
+| CTRL + letter | Ctrl + letter (CTRL+C interrupts) |
+| F1, F3 | Tab, Shift+Tab |
+| F5, F7 | Page Up, Page Down |
+| SHIFT + RETURN | Alt+Enter (new line in Claude Code) |
+| DEL, INST, cursor keys, HOME, CLR | Backspace, Delete, arrows, Home, End |
+| £, ↑ | `\`, `^` |
+| C= with `:` `;` `-` | `{` `}` `_` |
+| SHIFT with `-` `↑` `@` | `\|` `~` `` ` `` |
+
+The C64 program is [`crates/kff-cli/c64/term.s`](crates/kff-cli/c64/term.s).
+The built `term.prg` is part of `kff`; after changing the source, rebuild it
+with [cc65](https://cc65.github.io):
+
+```sh
+cd crates/kff-cli/c64
+cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ term.s -o term.prg && rm term.o
+```
 
 ## Debugging your own programs
 

@@ -5,3 +5,4 @@
 *.d64
 *.d81
 *.tap
+!crates/kff-cli/c64/term.prg

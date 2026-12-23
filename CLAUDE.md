@@ -34,5 +34,8 @@ cargo fmt --all
   `3rd_party/ef3utils/Src`). Do not change bytes without checking there.
 - Data from disk images and from the C64 is untrusted: check bounds, and keep
   file names through `petscii::safe_file_name`.
+- `kff term`: rebuild `crates/kff-cli/c64/term.prg` after editing `term.s` (see
+  README). `--asm-define ACIA` builds it for VICE, used with `term --no-load`.
+- Release: set the version in `Cargo.toml`, then push a `vX.Y.Z` tag.
 - Tests use a fake C64 (`crates/kff-core/tests/protocol.rs`). `--baud 0` lets the
   CLI talk to a pseudo terminal.
