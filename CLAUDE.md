@@ -17,6 +17,47 @@ kff run prog.prg --monitor --petscii --duration 10
 - `write-disk --yes` and `format --yes` destroy a real floppy. Ask the user first.
 - `xfer`, `tap-write` and `tap-read` wait for the user to act on the C64.
 
+## How `kff term` works
+
+The host does all the work; the C64 is a remote screen and keyboard.
+
+```
+command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes memory
+                ^------------------ key() <------------ USB <- C64 keyboard
+```
+
+- `term` loads `c64/term.prg` through the launcher (like `run`), then starts the
+  command in a pseudo terminal (ConPTY on Windows) with `TERM=xterm-256color`.
+  `term.rs` has the session loop and drawing, `font.rs` the glyphs.
+- Terminal emulation is the `vt100` crate. Queries it leaves unanswered (cursor
+  position, device status and attributes) are answered in `Replies`.
+- Screen: always the C64 hires bitmap mode, 320x200, a bitmap at `$2000` and a
+  colour byte per 8x8 cell at `$0400` (foreground high nibble, background low).
+  A frame is 9000 bytes, of which only changes are sent.
+- **80x25** (default): 4x8 glyphs, two characters per cell, so each pair shares
+  two colours. `pair()` picks them: a visible character wins, and the other
+  half's pixels are inverted if its background is then the foreground, which
+  keeps cursors and highlights visible.
+- **40x25** (`--cols 40`): the same glyphs with doubled pixels, colours per
+  character.
+- Colours: default is light grey on black, bold default text white, dim grey.
+  The 16 ANSI colours map by table, 256-colour and RGB to the nearest C64 colour.
+  Inverse swaps the two, underline is the bottom row, and the cursor inverts
+  its character.
+- Wire format, private to `term.rs` and `term.s`, so change both together: to the
+  C64, records of `length, address lo, address hi, data` with length 0 ending a
+  frame; from the C64, `0` when a frame is stored (and once at start), or
+  `$80 | modifiers, PETSCII` for a key.
+- One frame is in flight at a time. Output that arrives meanwhile is merged into
+  the next one, so fast output cannot build up lag. The cartridge holds each
+  byte until the C64 reads it, so there is no other flow control.
+- Keys are translated in `key()`; the table for users is in the README. CTRL is
+  checked first, because CTRL+Q/S/T share PETSCII codes with cursor, HOME, DEL.
+- Testing without hardware: build with `--asm-define ACIA` and run it in VICE
+  with the emulated 6551 (`-acia1`) joined to a pseudo terminal, then
+  `kff --port <pty> --baud 0 term --no-load`. The emulated chip drops bytes at
+  high rates, which is why that build uses 4800 baud.
+
 ## Working on the code
 
 ```sh
@@ -34,8 +75,9 @@ cargo fmt --all
   `3rd_party/ef3utils/Src`). Do not change bytes without checking there.
 - Data from disk images and from the C64 is untrusted: check bounds, and keep
   file names through `petscii::safe_file_name`.
-- `kff term`: rebuild `crates/kff-cli/c64/term.prg` after editing `term.s` (see
-  README). `--asm-define ACIA` builds it for VICE, used with `term --no-load`.
+- Rebuild `crates/kff-cli/c64/term.prg` after editing `term.s` (see README).
+- CI runs on Linux, macOS and Windows. COM ports are not files, and Windows does
+  not report the cartridge's product name (see `port.rs`).
 - Release: set the version in `Cargo.toml`, then push a `vX.Y.Z` tag.
 - Tests use a fake C64 (`crates/kff-core/tests/protocol.rs`). `--baud 0` lets the
   CLI talk to a pseudo terminal.

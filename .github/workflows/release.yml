@@ -14,20 +14,31 @@ jobs:
           # An older Ubuntu keeps the required glibc low.
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - name: Check that the tag matches the version
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+        run: grep -q "^version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup target add "$TARGET"
       - run: cargo build --release --locked -p kff-cli --target "$TARGET"
-      - run: tar czf "kff-$TARGET.tar.gz" LICENSE -C "target/$TARGET/release" kff
+      - name: Package
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/kff.exe" .
+            7z a "kff-$TARGET.zip" kff.exe LICENSE
+          else
+            tar czf "kff-$TARGET.tar.gz" LICENSE -C "target/$TARGET/release" kff
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: kff-${{ matrix.target }}.tar.gz
+          path: kff-${{ matrix.target }}.*
 
   release:
     needs: build
@@ -42,7 +53,7 @@ jobs:
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
       - name: Update the Homebrew formula
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

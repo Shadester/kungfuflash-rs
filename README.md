@@ -31,8 +31,9 @@ With [mise](https://mise.jdx.dev):
 mise use -g github:Shadester/kungfuflash-rs
 ```
 
-Or download an archive from the
-[releases page](https://github.com/Shadester/kungfuflash-rs/releases/latest).
+On Windows, use mise or download the zip from the
+[releases page](https://github.com/Shadester/kungfuflash-rs/releases/latest),
+which also has the macOS and Linux archives.
 To build it yourself, with [Rust](https://rustup.rs) 1.88 or newer:
 
 ```sh
@@ -40,6 +41,10 @@ cargo install --git https://github.com/Shadester/kungfuflash-rs kff-cli
 ```
 
 The cartridge shows up as an ordinary serial port, so no driver is needed.
+
+Windows does not report the cartridge's name, so `kff` there takes any serial
+port with its USB IDs (`0483:5740`), which other STM32 devices share. If it
+picks the wrong one, or finds several, give `--port COM3`.
 
 ## Use
 
@@ -107,6 +112,10 @@ kff term                        # your shell
 kff term -- claude              # any command
 kff term --cols 40 -- ssh host  # bigger letters
 ```
+
+On Windows the shell is the one in `COMSPEC`, usually `cmd.exe`. If a command
+installed as a script does not start, run it through the shell:
+`kff term -- cmd /c claude`.
 
 **80 columns**
 

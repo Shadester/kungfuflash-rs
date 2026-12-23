@@ -313,7 +313,13 @@ pub fn run(port: &mut Serial, command: &[String], columns: u16, timeout: Duratio
     };
     let pty = native_pty_system().openpty(size).map_err(pty_error)?;
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    // SHELL on Windows comes from Unix-like tools and is not a Windows path.
+    let (variable, fallback) = if cfg!(windows) {
+        ("COMSPEC", "cmd.exe")
+    } else {
+        ("SHELL", "/bin/sh")
+    };
+    let shell = std::env::var(variable).unwrap_or_else(|_| fallback.into());
     let mut builder = CommandBuilder::new(command.first().unwrap_or(&shell));
     builder.args(command.iter().skip(1));
     builder.cwd(std::env::current_dir().map_err(pty_error)?);

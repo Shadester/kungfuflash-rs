@@ -29,7 +29,8 @@ pub struct Cartridge {
 }
 
 /// Connected cartridges. The USB IDs are shared by many STM32 devices, so the
-/// product name has to match too.
+/// product name has to match too. Windows only reports the name of its serial
+/// driver, so there the IDs have to do.
 pub fn detect() -> Result<Vec<Cartridge>> {
     let ports = serialport::available_ports().map_err(io_error)?;
     Ok(ports
@@ -41,7 +42,8 @@ pub fn detect() -> Result<Vec<Cartridge>> {
                 return None;
             };
             let product = usb.product.unwrap_or_default();
-            let named = product.replace('_', " ").starts_with("Kung Fu Flash")
+            let named = cfg!(windows)
+                || product.replace('_', " ").starts_with("Kung Fu Flash")
                 || usb.manufacturer.as_deref() == Some("KTH");
             (usb.vid == USB_VID && usb.pid == USB_PID && named).then(|| Cartridge {
                 path: p.port_name,
@@ -130,6 +132,13 @@ impl Port for Serial {
     }
 }
 
+/// A COM port is not a file, so it has to be found in the list of ports.
+fn present(path: &str) -> bool {
+    std::path::Path::new(path).exists()
+        || serialport::available_ports()
+            .is_ok_and(|ports| ports.iter().any(|p| p.port_name.eq_ignore_ascii_case(path)))
+}
+
 /// Restarts the cartridge into its menu and waits for the port to return.
 pub fn reset(path: &str) -> Result<()> {
     let port = serialport::new(path, RESET_BAUD)
@@ -140,7 +149,7 @@ pub fn reset(path: &str) -> Result<()> {
 
     sleep(Duration::from_secs(1));
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !std::path::Path::new(path).exists() {
+    while !present(path) {
         if Instant::now() > deadline {
             return Err(Error::Timeout(format!("{path} did not come back")));
         }
