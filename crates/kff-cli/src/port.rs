@@ -87,6 +87,18 @@ impl Serial {
         Ok(Serial(port))
     }
 
+    /// Opens a port that has just come back; it can be refused at first, for
+    /// example until udev has set its permissions.
+    pub fn open_retry(path: &str, baud: u32) -> Result<Self> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match Self::open(path, baud) {
+                Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(100)),
+                result => return result,
+            }
+        }
+    }
+
     fn set_timeout(&mut self, timeout: Option<Duration>) -> Result<()> {
         // Waiting forever is done by repeating a one second wait.
         self.0

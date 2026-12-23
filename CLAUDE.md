@@ -11,7 +11,7 @@ kff reset                      # needed after a program was started
 kff run prog.prg --monitor --petscii --duration 10
 ```
 
-- Always give `monitor` and `run --monitor` a `--duration`, or they never end.
+- Always give `monitor`, `run --monitor` and `run --watch` a `--duration`, or they never end.
 - `--json` puts `{"ok":…}` on stdout. Messages and progress go to stderr.
 - A launcher timeout means the C64 is not showing the launcher: `kff reset`.
 - `write-disk --yes` and `format --yes` destroy a real floppy. Ask the user first.

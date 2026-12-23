@@ -194,6 +194,16 @@ kff run debug.prg --monitor --petscii
 `run --monitor` keeps the port open, so output from the first instruction on is
 not lost.
 
+Add `--watch` to run each new build at once:
+
+```sh
+kff run debug.prg --watch --monitor --petscii
+```
+
+It resets the C64 first, and again each time the file changes. After an error it
+waits for the next change. `--duration` limits the whole session. USB must be
+active, so it cannot restart a C64 that runs a CRT or a mounted disk image.
+
 ## Web version
 
 It uses [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API):

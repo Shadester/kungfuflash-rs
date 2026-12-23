@@ -6,6 +6,7 @@
 mod font;
 mod port;
 mod term;
+mod watch;
 
 use clap::{Args, Parser, Subcommand};
 use kff_core::helper::{self, ReadFormat, WriteOptions};
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use watch::Watch;
 
 #[derive(Parser)]
 #[command(version, about = "Tools for the Kung Fu Flash USB port")]
@@ -71,6 +73,9 @@ enum Command {
         /// Stay connected and show what the program sends
         #[arg(long)]
         monitor: bool,
+        /// Reset the C64 and run the file again each time it changes
+        #[arg(long)]
+        watch: bool,
         #[command(flatten)]
         options: MonitorOptions,
     },
@@ -239,58 +244,150 @@ fn progress() -> impl FnMut(Event<'_>) {
     }
 }
 
-fn monitor(port: &mut Serial, options: &MonitorOptions) -> Result<()> {
-    let (sender, input) = mpsc::channel::<Vec<u8>>();
-    std::thread::spawn(move || {
-        let mut buf = [0; 256];
-        while let Ok(n) = std::io::stdin().read(&mut buf) {
-            if n == 0 || sender.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
+/// The computer's side of the serial console. It outlives a connection, so
+/// that `run --watch` can reconnect.
+struct Console<'a> {
+    options: &'a MonitorOptions,
+    input: mpsc::Receiver<Vec<u8>>,
+    log: Option<fs::File>,
+    end: Option<Instant>,
+}
 
-    let mut log = match &options.log {
-        Some(path) => Some(
-            fs::File::create(path)
-                .map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))?,
-        ),
-        None => None,
-    };
-    let io = |e: std::io::Error| Error::Io(e.to_string());
-    let end = options
-        .duration
-        .map(|s| Instant::now() + Duration::from_secs(s));
-    let mut out = std::io::stdout();
-    let mut buf = [0; 1024];
-
-    while end.is_none_or(|end| Instant::now() < end) {
-        while let Ok(mut bytes) = input.try_recv() {
-            if options.petscii {
-                bytes.iter_mut().for_each(|b| *b = petscii::from_ascii(*b));
+impl<'a> Console<'a> {
+    fn new(options: &'a MonitorOptions) -> Result<Self> {
+        let log = match &options.log {
+            Some(path) => Some(
+                fs::File::create(path)
+                    .map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))?,
+            ),
+            None => None,
+        };
+        let (sender, input) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buf = [0; 256];
+            while let Ok(n) = std::io::stdin().read(&mut buf) {
+                if n == 0 || sender.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
             }
-            block_on(port.write_all(&bytes, Some(Duration::from_secs(5))))?;
-        }
-        let n = block_on(port.read(&mut buf, Some(Duration::from_millis(20))))?;
-        if n == 0 {
-            continue;
-        }
-        let data = &buf[..n];
-        if let Some(log) = &mut log {
-            log.write_all(data).map_err(io)?;
-        }
-        if options.hex {
-            for b in data {
-                write!(out, "{b:02x} ").map_err(io)?;
-            }
-        } else if options.petscii {
-            write!(out, "{}", petscii::to_text(data)).map_err(io)?;
-        } else {
-            out.write_all(data).map_err(io)?;
-        }
-        out.flush().map_err(io)?;
+        });
+        Ok(Console {
+            options,
+            input,
+            log,
+            end: deadline(options),
+        })
     }
-    Ok(())
+
+    /// Runs until the end of --duration, or until `stop` returns true.
+    fn run(&mut self, port: &mut Serial, mut stop: impl FnMut() -> bool) -> Result<()> {
+        let io = |e: std::io::Error| Error::Io(e.to_string());
+        let mut out = std::io::stdout();
+        let mut buf = [0; 1024];
+
+        while !passed(self.end) && !stop() {
+            while let Ok(mut bytes) = self.input.try_recv() {
+                if self.options.petscii {
+                    bytes.iter_mut().for_each(|b| *b = petscii::from_ascii(*b));
+                }
+                block_on(port.write_all(&bytes, Some(Duration::from_secs(5))))?;
+            }
+            let n = block_on(port.read(&mut buf, Some(Duration::from_millis(20))))?;
+            if n == 0 {
+                continue;
+            }
+            let data = &buf[..n];
+            if let Some(log) = &mut self.log {
+                log.write_all(data).map_err(io)?;
+            }
+            if self.options.hex {
+                for b in data {
+                    write!(out, "{b:02x} ").map_err(io)?;
+                }
+            } else if self.options.petscii {
+                write!(out, "{}", petscii::to_text(data)).map_err(io)?;
+            } else {
+                out.write_all(data).map_err(io)?;
+            }
+            out.flush().map_err(io)?;
+        }
+        Ok(())
+    }
+}
+
+fn deadline(options: &MonitorOptions) -> Option<Instant> {
+    options
+        .duration
+        .map(|s| Instant::now() + Duration::from_secs(s))
+}
+
+fn passed(end: Option<Instant>) -> bool {
+    end.is_some_and(|end| Instant::now() >= end)
+}
+
+/// Resets the C64 and runs `file`, again after each change to it. Errors do not
+/// end this, since the next build may fix them. Returns the last run's result.
+fn run_watched(
+    cli: &Cli,
+    file: &Path,
+    entry: Option<&str>,
+    stay: bool,
+    options: &MonitorOptions,
+    timeout: Duration,
+) -> Result<()> {
+    // Mistakes in the command line do end it.
+    read_file(file)?;
+    port::find(cli.port.as_deref())?;
+
+    let end = deadline(options);
+    let mut console = if stay {
+        Some(Console::new(options)?)
+    } else {
+        None
+    };
+    let mut watch = Watch::new(file);
+    let mut report = progress();
+    loop {
+        watch.mark_used();
+        let result = (|| {
+            let program = formats::load_program(&file_name(file), &read_file(file)?, entry)?;
+            let path = port::find(cli.port.as_deref())?;
+            // A pseudo terminal has no cartridge to restart.
+            if cli.baud != 0 {
+                port::reset(&path)?;
+            }
+            let mut port = Serial::open_retry(&path, cli.baud)?;
+            block_on(launcher::send_prg(
+                &mut port,
+                &program,
+                timeout,
+                &mut report,
+            ))?;
+            eprintln!(
+                "started {} ({} bytes), watching {}",
+                petscii::name_to_string(&program.name),
+                program.data.len(),
+                file.display()
+            );
+            match &mut console {
+                Some(console) => console.run(&mut port, || watch.changed()),
+                None => Ok(()),
+            }
+        })();
+        if let Err(e) = &result {
+            eprintln!("error: {e}\nwaiting for {} to change", file.display());
+        }
+        while !watch.changed() {
+            if passed(end) {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if passed(end) {
+            return result;
+        }
+        eprintln!("{} changed", file.display());
+    }
 }
 
 /// Runs one command. A returned value is the result to report.
@@ -322,8 +419,13 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             file,
             entry,
             monitor: stay,
+            watch,
             options,
         } => {
+            if *watch {
+                run_watched(cli, file, entry.as_deref(), *stay, options, timeout)?;
+                return Ok(None);
+            }
             let program =
                 formats::load_program(&file_name(file), &read_file(file)?, entry.as_deref())?;
             let mut port = open()?;
@@ -336,7 +438,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             let name = petscii::name_to_string(&program.name);
             eprintln!("started {name} ({} bytes)", program.data.len());
             if *stay {
-                monitor(&mut port, options)?;
+                Console::new(options)?.run(&mut port, || false)?;
                 return Ok(None);
             }
             json!({"name": name, "bytes": program.data.len()})
@@ -393,7 +495,8 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             json!({})
         }
         Command::Monitor { options } => {
-            monitor(&mut open()?, options)?;
+            let mut port = open()?;
+            Console::new(options)?.run(&mut port, || false)?;
             return Ok(None);
         }
         Command::SendRaw { file } => {
