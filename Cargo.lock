@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "kff-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "kff-core",
@@ -250,11 +250,11 @@ dependencies = [
 
 [[package]]
 name = "kff-core"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "kff-web"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "js-sys",
  "kff-core",
