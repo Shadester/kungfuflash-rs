@@ -4,9 +4,13 @@ USB tools for the [Kung Fu Flash](https://codeberg.org/KimJorgensen/KungFuFlash)
 and [Kung Fu Flash 2](https://codeberg.org/KimJorgensen/KungFuFlash2) cartridges
 for the Commodore 64, written in Rust:
 
-- `kff`, a command line tool that works well in scripts, and can use the C64
-  as a [terminal](#terminal-on-the-c64),
-- a web page that does the same from the browser:
+- `kff`, a command line tool that works well in scripts. It runs programs, copies
+  disks and tapes, and can also
+  - use a folder as a [disk drive](#a-folder-as-a-disk-drive) of the C64,
+  - play [SID files](#sid-files) on the C64,
+  - use the C64 as a [terminal](#terminal-on-the-c64),
+  - [debug](#debugger) and [test](#tests-on-the-c64) your own programs,
+- a web page that runs programs and copies disks and tapes from the browser:
   <https://www.shinynewthings.net/kungfuflash-rs/>
 
 ![The web page with a disk image listed and output from the C64 in the monitor](docs/screenshot.png)
@@ -15,7 +19,8 @@ for the Commodore 64, written in Rust:
 
 > **Status:** not yet tested on a real cartridge. The bytes sent to the C64
 > match the original `ef3usb` client for every command that both have, checked
-> against a simulated C64.
+> against a simulated C64. `term`, `serve`, `debug`, `sid` and `test FILE` were
+> tested in the VICE emulator.
 
 ## Install
 
@@ -70,6 +75,7 @@ off while a CRT or a mounted disk image runs.
 | `dir IMAGE` | List and check an image |
 | `reset` | Restart the cartridge into its launcher |
 | `monitor` | Two-way serial console (`--hex`, `--petscii`, `--log`, `--duration`) |
+| `term` | Use the C64 as a [terminal](#terminal-on-the-c64) |
 | `serve [DIR]` | Use a folder as a [disk drive](#a-folder-as-a-disk-drive) |
 | `debug [FILE]` | [Debug](#debugger) a program: memory, registers, breakpoints, screenshots |
 | `test FILE` | Run a [test program](#tests-on-the-c64) and report its result |
