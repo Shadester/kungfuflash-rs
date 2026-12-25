@@ -1,6 +1,7 @@
 # kungfuflash-rs
 
-Rust tools for the Kung Fu Flash C64 cartridge over USB serial. See README.md.
+Rust tools for the Kung Fu Flash C64 cartridge over USB serial. README.md is a short front page;
+the details are in `docs/*.md`.
 
 ## Driving a real cartridge
 
@@ -68,12 +69,12 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
 - One frame is in flight at a time. Output that arrives meanwhile is merged into
   the next one, so fast output cannot build up lag. The cartridge holds each
   byte until the C64 reads it, so there is no other flow control.
-- Keys are translated in `key()`; the table for users is in the README. CTRL is
+- Keys are translated in `key()`; the table for users is in `docs/terminal.md`. CTRL is
   checked first, because CTRL+Q/S/T share PETSCII codes with cursor, HOME, DEL.
 - Help: SHIFT or C= with F1 shows `c64/help.txt` until the next key. It is part of
   the viewer, which draws it on the second screen, so it appears at once. The host
   tells it when, and sends nothing else meanwhile. Keep the text the same as
-  `key()` and the README table.
+  `key()` and that table.
 - Looking back: `look_back()` moves through the scrollback of `vt100` with F6 and
   F8 (SHIFT or C= with F5/F7). Not SHIFT+C= with a cursor key: the C64 does not
   report that. Programs on the alternate screen have no scrollback.
@@ -137,7 +138,7 @@ cargo fmt --all
 - Data from disk images and from the C64 is untrusted: check bounds, and keep
   file names through `petscii::safe_file_name`.
 - Rebuild `term.prg` and `term-vice.prg` in `crates/kff-cli/c64` after editing
-  `term.s` (see README). The other `.s` files have their commands at the top.
+  `term.s` (see `docs/development.md`). The other `.s` files have their commands at the top.
 - CI runs on Linux, macOS and Windows. COM ports are not files, and Windows does
   not report the cartridge's product name (see `port.rs`).
 - Release: set the version in `Cargo.toml`, then push a `vX.Y.Z` tag.
