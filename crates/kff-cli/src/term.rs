@@ -469,28 +469,46 @@ fn look_back(screen: &mut vt100::Screen, petscii: u8) -> bool {
     used
 }
 
+/// Output that keeps coming is one change, up to this time.
+const GATHER: Duration = Duration::from_millis(50);
+/// A program that says it is drawing may take longer, but not forever.
+const DRAWING: Duration = Duration::from_millis(200);
+
 /// Answers to the questions programs ask their terminal.
 #[derive(Default)]
-struct Replies(Vec<u8>);
+struct Replies {
+    answers: Vec<u8>,
+    /// Since when the program is drawing (synchronized output, mode 2026).
+    drawing: Option<Instant>,
+}
 
 impl vt100::Callbacks for Replies {
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
         intermediate: Option<u8>,
-        _: Option<u8>,
+        second: Option<u8>,
         params: &[&[u16]],
         c: char,
     ) {
         let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        // Modes can come together, as in `?25;2026h`.
+        let sync = params.iter().any(|p| p.first() == Some(&2026));
         match (intermediate, first, c) {
-            (None, 5, 'n') => self.0.extend_from_slice(b"\x1b[0n"),
+            (Some(b'?'), _, 'h') if sync => self.drawing = Some(Instant::now()),
+            (Some(b'?'), _, 'l') if sync => self.drawing = None,
+            (Some(b'?'), 2026, 'p') if second == Some(b'$') => {
+                let state = if self.drawing.is_some() { 1 } else { 2 };
+                let answer = format!("\x1b[?2026;{state}$y");
+                self.answers.extend_from_slice(answer.as_bytes());
+            }
+            (None, 5, 'n') => self.answers.extend_from_slice(b"\x1b[0n"),
             (None, 6, 'n') => {
                 let (row, col) = screen.cursor_position();
                 let answer = format!("\x1b[{};{}R", row + 1, col + 1);
-                self.0.extend_from_slice(answer.as_bytes());
+                self.answers.extend_from_slice(answer.as_bytes());
             }
-            (None, 0, 'c') => self.0.extend_from_slice(b"\x1b[?1;2c"),
+            (None, 0, 'c') => self.answers.extend_from_slice(b"\x1b[?1;2c"),
             _ => {}
         }
     }
@@ -569,18 +587,23 @@ pub fn run(
     let mut helping = false;
     let mut help_shown = false;
     let mut changed = true;
+    // Since when there is output that is not on its way to the C64.
+    let mut gathering: Option<Instant> = None;
     let mut ended = false;
     let mut last_output = Instant::now();
     let mut buf = [0; 64];
 
     loop {
         let mut closed = false;
+        let mut quiet = true;
         for _ in 0..16 {
             match output.try_recv() {
                 Ok(bytes) => {
                     parser.process(&bytes);
                     changed = true;
+                    quiet = false;
                     last_output = Instant::now();
+                    gathering.get_or_insert(last_output);
                 }
                 Err(e) => {
                     closed = e == TryRecvError::Disconnected;
@@ -590,7 +613,7 @@ pub fn run(
         }
 
         // Writing fails once the command is gone, which is noticed below.
-        let replies = std::mem::take(&mut parser.callbacks_mut().0);
+        let replies = std::mem::take(&mut parser.callbacks_mut().answers);
         if !replies.is_empty() {
             let _ = writer.write_all(&replies);
         }
@@ -662,8 +685,17 @@ pub fn run(
             continue;
         }
 
+        // Half a picture would only cost time.
+        let drawing = parser.callbacks().drawing;
+        if drawing.is_some_and(|since| since.elapsed() < DRAWING)
+            || !quiet && gathering.is_some_and(|since| since.elapsed() < GATHER)
+        {
+            continue;
+        }
+
         if changed && !helping {
             changed = false;
+            gathering = None;
             let new = render(parser.screen(), theme);
             let (rows, mut frame) = update(&font, &shown, &new);
             if rows.is_some() || !frame.is_empty() {
@@ -929,9 +961,19 @@ mod tests {
     }
 
     #[test]
+    fn knows_when_a_program_draws() {
+        let mut parser = vt100::Parser::new_with_callbacks(ROWS, 80, 0, Replies::default());
+        parser.process(b"\x1b[?2026$p\x1b[?25;2026h\x1b[?2026$p");
+        assert_eq!(parser.callbacks().answers, b"\x1b[?2026;2$y\x1b[?2026;1$y");
+        assert!(parser.callbacks().drawing.is_some());
+        parser.process(b"x\x1b[?25h\x1b[?2026l");
+        assert!(parser.callbacks().drawing.is_none());
+    }
+
+    #[test]
     fn answers_a_cursor_position_query() {
         let mut parser = vt100::Parser::new_with_callbacks(ROWS, 80, 0, Replies::default());
         parser.process(b"ab\x1b[6n");
-        assert_eq!(parser.callbacks().0, b"\x1b[1;3R");
+        assert_eq!(parser.callbacks().answers, b"\x1b[1;3R");
     }
 }
