@@ -33,6 +33,18 @@ NEW     = $a644
 READY   = $a474
 MESSAGE_MAX = 40        ; the host keeps to this
 
+; The 6551 in VICE loses bytes during an interrupt.
+.macro interrupts_off
+.ifdef ACIA
+        sei
+.endif
+.endmacro
+.macro interrupts_on
+.ifdef ACIA
+        cli
+.endif
+.endmacro
+
         ldx #0
 copy:   lda image,x
         sta RESIDENT,x
@@ -81,6 +93,7 @@ load:   sta VERIFY
         jmp (oldload)
 :       tsx
         stx stack
+        interrupts_off
         lda #0
         sta STATUS
         sta args+3
@@ -92,8 +105,9 @@ load:   sta VERIFY
         sta args+2
         lda #'L'
         jsr request
-        bcs end
-        jsr put                 ; the screen has scrolled: ready for the data
+        bcc :+
+        jmp end
+:       jsr put                 ; the screen has scrolled: ready for the data
         jsr get
         sta EAL
         jsr get
@@ -103,21 +117,42 @@ load:   sta VERIFY
         jsr get
         sta count+1
         ldy #0
+        lda VERIFY
+        bne next
+
+        ldy EAL                 ; the low byte is in Y meanwhile
+        lda #0
+        sta EAL
+        ldx count
+        beq :+
+        inc count+1             ; also a part of a page
+:       lda count+1
+        beq stored
+fast:   if_empty late           ; this loop sets the speed
+        lda USB_DATA
+here:   sta (EAL),y
+        iny
+        bne :+
+        inc EAL+1
+:       dex
+        bne fast
+        dec count+1
+        bne fast
+stored: sty EAL
+        jmp loaded
+late:   jsr get                 ; gives up after some time
+        jmp here
+
 next:   lda count
         ora count+1
         beq loaded
         jsr get
-        ldx VERIFY
-        bne compare
-        sta (EAL),y
-        jmp stored
-compare:
         cmp (EAL),y
-        beq stored
+        beq same
         lda #$10
         ora STATUS
         sta STATUS
-stored: inc EAL
+same:   inc EAL
         bne :+
         inc EAL+1
 :       lda count
@@ -131,7 +166,8 @@ loaded: lda #$40                ; end of file
         ldx EAL
         ldy EAL+1
         clc
-end:    rts
+end:    interrupts_on
+        rts
 
 save:   lda DEVICE
         cmp device
@@ -139,6 +175,7 @@ save:   lda DEVICE
         jmp (oldsave)
 :       tsx
         stx stack
+        interrupts_off
         lda #0
         sta STATUS
         lda START
@@ -166,7 +203,8 @@ more:   lda (SAL),y
         lda SAL+1
         cmp EAL+1
         bne more
-        jmp reply
+        jsr reply
+        jmp end
 
 ; Send request A and show the reply. Carry set: refused, with the error in A.
 request:
@@ -256,6 +294,7 @@ tick:   inc timer
 :       rts
 fail:   ldx stack
         txs
+        interrupts_on
         lda #5
         sec
         rts

@@ -90,18 +90,19 @@ run:    lda #1
         jmp main
 
 store:  and #$7f
-        tax
+        sta length
         jsr get
         sta to+1
         jsr get
         sta to+2
-:       jsr get
-to:     sta $ffff
-        inc to+1
-        bne :+
-        inc to+2
-:       dex
-        bne :--
+        ldy #0
+next_byte:                      ; not with `get`: this loop sets the speed
+        if_empty next_byte
+        lda USB_DATA
+to:     sta $ffff,y
+        iny
+        cpy length
+        bne next_byte
         jmp main
 
 tick:   lda patience
@@ -196,3 +197,4 @@ before: .res 8
 patience: .byte 0
 held:   .byte 0
 code:   .byte 0
+length: .byte 0

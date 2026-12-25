@@ -67,7 +67,8 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
 - The C64 must not wait to send a key: the 6551 in VICE loses bytes that arrive
   meanwhile, and every record after a lost byte is garbage.
 - One frame is in flight at a time. Output that arrives meanwhile is merged into
-  the next one, so fast output cannot build up lag. The cartridge holds each
+  the next one, so fast output cannot build up lag. A frame waits until the output pauses
+  (`GATHER`) or the program says that it is done (mode 2026, `DRAWING`). The cartridge holds each
   byte until the C64 reads it, so there is no other flow control.
 - Keys are translated in `key()`; the table for users is in `docs/terminal.md`. CTRL is
   checked first, because CTRL+Q/S/T share PETSCII codes with cursor, HOME, DEL.
@@ -80,8 +81,9 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   report that. Programs on the alternate screen have no scrollback.
 - Testing without hardware: `kff term --vice` (`vice.rs`). VICE connects its
   emulated 6551 to our TCP port and runs `term-vice.prg`, built from `term.s`
-  with `--asm-define ACIA`. The emulated chip drops bytes at high rates, which
-  is why that build uses 4800 baud.
+  with `--asm-define ACIA`. The emulated chip loses a byte that is not read before
+  the next one, so that build uses 4800 baud: the KERNAL interrupt is long. The others use
+  19200 (`usb.inc`), and must not let that interrupt run while bytes arrive.
 
 ## `serve`, `debug`, `sid`, `midi`, `show` and `acid`
 
@@ -115,7 +117,7 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
 - `nufli.rs`: the file shows itself. Only its endless loop changes, to call `idle`.
 - `acid` uses `midi.prg` and `Link` too. `acid.rs` has the voice and the
   sequencer, `grid.rs` the C64 screen and keyboard, `pattern.rs` the steps and knobs.
-  Notes start at exact times, not in `tick()`.
+  Notes start at exact times, not in `tick()`. `Link::due` keeps the link free for them.
 - `midir` is not used on Linux, as it needs ALSA for the build.
 - `acid`, `debug`, `midi`, `serve`, `show` and `sid` have `--vice` too: rebuild
   `debug-vice.prg`, `midi-vice.prg`, `serve-vice.prg` and `sid-vice.prg` with the `.prg`. To test the others in VICE, build with

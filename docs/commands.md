@@ -58,8 +58,8 @@ kff serve ~/c64 --vice
 kff show photo.jpg --vice=/path/to/x64sc     # if it is not in your PATH
 ```
 
-The emulated serial port is slow: a picture takes about 20 seconds, and a SID file
-often more than 10. Closing the window ends `kff`.
+The emulated serial port is slow: a picture takes about 5 to 15 seconds, and a full
+screen of `term` 19. Closing the window ends `kff`.
 
 ## What is not possible
 

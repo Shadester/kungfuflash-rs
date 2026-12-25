@@ -73,7 +73,7 @@ impl Vice {
             .arg("-default")
             .args(["-acia1", "-acia1base", "0xDE00", "-acia1irq", "0"])
             .args(["-acia1mode", "0", "-myaciadev", "0"])
-            .args(["-rsdev1", &address.to_string(), "-rsdev1baud", "4800"])
+            .args(["-rsdev1", &address.to_string(), "-rsdev1baud", "19200"])
             .args(["-autostartprgmode", "1", "-autostart"])
             .arg(&file.0)
             .stdin(Stdio::null())

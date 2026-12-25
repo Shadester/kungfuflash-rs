@@ -12,7 +12,8 @@ USB_DATA = $de0a
         sta $de01               ; reset
         lda #$0b
         sta $de02
-        lda #$1c                ; 4800 baud
+        lda #$1f                ; 19200 baud: 513 cycles for each byte, so no KERNAL
+                                ; interrupt may run while bytes arrive
         sta $de03
 .endif
 .endmacro
@@ -26,6 +27,18 @@ USB_DATA = $de0a
 .else
         bit $de09
         bmi target
+.endif
+.endmacro
+
+; Branch if no byte has arrived. Changes A.
+.macro if_empty target
+.ifdef ACIA
+        lda $de01
+        and #$08
+        beq target
+.else
+        bit $de09
+        bpl target
 .endif
 .endmacro
 
