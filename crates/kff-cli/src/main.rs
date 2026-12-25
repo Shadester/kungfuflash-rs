@@ -3,24 +3,16 @@
 //! Data goes to stdout, progress and messages to stderr, and nothing prompts,
 //! so scripts and agents can use every command.
 
-mod acid;
 mod debug;
 mod editor;
-mod fli;
 mod font;
-mod grid;
 mod inputs;
-mod library;
 mod midi;
 mod midifile;
-mod nufli;
-mod pattern;
-mod picture;
 mod port;
 mod screenshot;
 mod serve;
 mod show;
-mod sid;
 mod sound;
 mod synth;
 mod term;
@@ -29,16 +21,21 @@ mod watch;
 
 use clap::{Args, Parser, Subcommand};
 use kff_core::helper::{self, ReadFormat, WriteOptions};
-use kff_core::{formats, launcher, petscii, Error, Event, Port, Result};
-use port::{block_on, Serial};
+use kff_core::library::{Item, Library};
+use kff_core::{
+    acid, block_on, formats, grid, launcher, library, link, petscii, sid, Error, Event, Port,
+    Result,
+};
+use port::Serial;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use vice::Vice;
+use vice::{Vice, C64};
 use watch::Watch;
 
 #[derive(Parser)]
@@ -62,6 +59,15 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Args)]
+struct ViceOption {
+    /// Use the VICE emulator instead of a cartridge; =PATH if its x64sc is
+    /// not found
+    #[arg(long = "vice", value_name = "PATH", num_args = 0..=1, require_equals = true,
+          default_missing_value = "x64sc")]
+    path: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -112,13 +118,10 @@ enum Command {
         #[arg(long)]
         blue: bool,
         /// The viewer is already running on the C64, for example from the SD card
-        #[arg(long)]
+        #[arg(long, conflicts_with = "path")]
         no_load: bool,
-        /// Use the VICE emulator instead of a cartridge; =PATH if its x64sc is
-        /// not found
-        #[arg(long, value_name = "PATH", num_args = 0..=1, require_equals = true,
-              default_missing_value = "x64sc", conflicts_with = "no_load")]
-        vice: Option<PathBuf>,
+        #[command(flatten)]
+        vice: ViceOption,
         /// Command and arguments, after --
         #[arg(last = true)]
         command: Vec<String>,
@@ -157,6 +160,8 @@ enum Command {
         /// With several files, go to the next one after this long
         #[arg(long, default_value_t = 180)]
         seconds: u64,
+        #[command(flatten)]
+        vice: ViceOption,
     },
     /// Play the SID from MIDI inputs and the C64 keyboard, with an editor for
     /// the sound on the C64; or play MIDI files
@@ -176,8 +181,10 @@ enum Command {
         #[arg(long, default_value = "kff-sounds.json")]
         sounds: PathBuf,
         /// The C64 side is already running
-        #[arg(long)]
+        #[arg(long, conflicts_with = "path")]
         no_load: bool,
+        #[command(flatten)]
+        vice: ViceOption,
     },
     /// Play an acid bass line on the C64, in the style of the TB-303, until Ctrl-C
     Acid {
@@ -192,8 +199,10 @@ enum Command {
         #[arg(long)]
         input: Option<String>,
         /// The C64 side is already running
-        #[arg(long)]
+        #[arg(long, conflicts_with = "path")]
         no_load: bool,
+        #[command(flatten)]
+        vice: ViceOption,
     },
     /// Show pictures on the C64: Koala, Art Studio, Doodle, FLI, NUFLI, PNG and
     /// JPEG. With several, N and P on the C64 change between them until Ctrl-C
@@ -213,14 +222,16 @@ enum Command {
         seconds: Option<u64>,
         /// Store the picture as .koa, .art (--hires) or .fli (--fli), and do not
         /// show it
-        #[arg(long, conflicts_with_all = ["seconds", "no_load"])]
+        #[arg(long, conflicts_with_all = ["seconds", "no_load", "path"])]
         save: Option<PathBuf>,
         /// Replace the file of --save
         #[arg(long, requires = "save")]
         force: bool,
         /// The C64 side is already running, after an earlier `show`
-        #[arg(long)]
+        #[arg(long, conflicts_with = "path")]
         no_load: bool,
+        #[command(flatten)]
+        vice: ViceOption,
     },
     /// Two-way serial console: stdin to the C64, C64 to stdout
     Monitor {
@@ -308,6 +319,21 @@ enum Command {
 
 fn read_file(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))
+}
+
+/// The sounds or patterns in a file. A missing one is empty.
+fn open_library<T: Item>(path: &Path) -> Result<Library<T>> {
+    let bad = |e: String| Error::Format(format!("{}: {e}", path.display()));
+    let text = if path.exists() {
+        Some(String::from_utf8(read_file(path)?).map_err(|e| bad(e.to_string()))?)
+    } else {
+        None
+    };
+    let file = path.to_path_buf();
+    Library::new(text.as_deref(), move |text| {
+        write_file(&file, text.as_bytes())
+    })
+    .map_err(|e| bad(e.to_string()))
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<()> {
@@ -545,16 +571,54 @@ fn test_result<P: Port>(port: &mut P, timeout: Duration, out: &mut dyn Write) ->
     }
 }
 
+/// Opens the cartridge and sends it a program, unless that runs already, or
+/// starts VICE with the one built for it.
+fn start(
+    cli: &Cli,
+    vice: &ViceOption,
+    (program, for_vice): (&[u8], &[u8]),
+    no_load: bool,
+) -> Result<C64> {
+    if let Some(path) = &vice.path {
+        if cli.port.is_some() {
+            return Err(Error::Io("--vice does not use a --port".into()));
+        }
+        return Vice::start(path, for_vice).map(C64::Vice);
+    }
+    let mut port = Serial::open(&port::find(cli.port.as_deref())?, cli.baud)?;
+    if !no_load {
+        let program = formats::load_program("kff.prg", program, None)?;
+        let timeout = Duration::from_secs(cli.timeout.max(1));
+        block_on(launcher::send_prg(
+            &mut port,
+            &program,
+            timeout,
+            &mut progress(),
+        ))?;
+    }
+    Ok(C64::Cartridge(port))
+}
+
+/// VICE has to start first, and its serial port is slow: a full screen of the
+/// terminal takes 19 s.
+fn slow(port: &C64, timeout: Duration) -> Duration {
+    if port.is_vice() {
+        timeout.max(Duration::from_secs(60))
+    } else {
+        timeout
+    }
+}
+
 /// Plays tunes until `q`, or until nothing can change any more: stdin has ended
 /// and the last file plays.
 fn play(
     cli: &Cli,
+    vice: &ViceOption,
     tunes: &[sid::Tune],
     song: u16,
     each: Duration,
     timeout: Duration,
 ) -> Result<()> {
-    let player = formats::load_program("sid.prg", sid::PLAYER, None)?;
     let (sender, input) = mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(|l| l.ok()) {
@@ -567,34 +631,57 @@ fn play(
         eprintln!("{}", sid::CONTROLS);
     }
 
-    let mut port = Serial::open(&port::find(cli.port.as_deref())?, cli.baud)?;
-    let mut loaded = false;
     let mut at = (0, song);
+    let mut first = true;
+    loop {
+        if !first && vice.path.is_none() {
+            drop(open_reset(cli)?);
+        }
+        first = false;
+        let mut port = start(cli, vice, (sid::PLAYER, vice::SID), false)?;
+        let timeout = slow(&port, timeout);
+        match play_until_reset(&mut port, tunes, at, each, &input, timeout) {
+            Ok(Some(next)) => at = next,
+            Ok(None) => return Ok(()),
+            Err(e) => return port.end(Err(e)),
+        }
+    }
+}
+
+/// Plays until the end, or until a song that needs a new start of the C64.
+fn play_until_reset(
+    port: &mut C64,
+    tunes: &[sid::Tune],
+    mut at: (usize, u16),
+    each: Duration,
+    input: &mpsc::Receiver<String>,
+    timeout: Duration,
+) -> Result<Option<(usize, u16)>> {
     loop {
         let tune = &tunes[at.0];
-        if !loaded {
-            block_on(launcher::send_prg(
-                &mut port,
-                &player,
-                timeout,
-                &mut progress(),
-            ))?;
-        }
-        tune.send(&mut port, at.1, timeout)?;
+        block_on(tune.send(port, at.1, timeout))?;
         let [title, author, released] = &tune.text;
         eprintln!(
             "{title} / {author} / {released} (song {} of {})",
             at.1, tune.songs
         );
 
-        let end = tunes.get(at.0 + 1).map(|_| Instant::now() + each);
+        let started = Instant::now();
+        let mut shown = None;
+        let end = tunes.get(at.0 + 1).map(|_| started + each);
         let mut ended = false;
         at = loop {
             if passed(end) {
                 break (at.0 + 1, tunes[at.0 + 1].start);
             }
-            if ended && end.is_none() {
-                return Ok(());
+            // The music goes on without `kff`, but not in VICE.
+            if ended && end.is_none() && !port.is_vice() {
+                return Ok(None);
+            }
+            let time = started.elapsed();
+            if std::io::stderr().is_terminal() && shown != Some(time.as_secs()) {
+                shown = Some(time.as_secs());
+                eprint!("\r{} ", midi::minutes(time));
             }
             let mut line = None;
             let mut key = [0];
@@ -613,7 +700,7 @@ fn play(
                 }
             }
             match line {
-                Some(line) if line.trim() == "q" => return Ok(()),
+                Some(line) if line.trim() == "q" => return Ok(None),
                 Some(line) => match sid::choose(tunes, at, &line) {
                     Ok(next) => break next,
                     Err(why) => eprintln!("{why}"),
@@ -621,13 +708,13 @@ fn play(
                 None => {}
             }
         };
-        loaded = tune.returns();
-        if loaded {
-            block_on(port.write_all(&[0], Some(timeout)))?;
-        } else {
-            drop(port);
-            port = open_reset(cli)?;
+        if shown.is_some() {
+            eprintln!();
         }
+        if !tune.returns() {
+            return Ok(Some(at));
+        }
+        block_on(port.write_all(&[0], Some(timeout)))?;
     }
 }
 
@@ -731,26 +818,11 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             let columns = if columns == "40" { 40 } else { 80 };
             let theme = if *blue { term::CLASSIC } else { term::DARK };
             eprintln!("SHIFT+F1 on the C64 shows its keys");
-            if let Some(program) = vice {
-                if cli.port.is_some() {
-                    return Err(Error::Io("--vice does not use a --port".into()));
-                }
-                let mut vice = Vice::start(program)?;
-                // The C64 has to start first, and a full screen takes 19 s.
-                let timeout = timeout.max(Duration::from_secs(60));
-                let result = term::run(&mut vice, command, columns, theme, false, timeout);
-                // Closing the window is a normal way to end.
-                if result.is_err() && !vice.closed() {
-                    result?;
-                }
-                return Ok(Some(json!({})));
-            }
-            let mut port = open()?;
-            if !no_load {
-                let viewer = formats::load_program("term.prg", term::VIEWER, None)?;
-                block_on(launcher::send_prg(&mut port, &viewer, timeout, &mut report))?;
-            }
-            term::run(&mut port, command, columns, theme, *no_load, timeout)?;
+            let programs = (term::VIEWER, vice::TERM);
+            let mut port = start(cli, vice, programs, *no_load)?;
+            let timeout = slow(&port, timeout);
+            let result = term::run(&mut port, command, columns, theme, *no_load, timeout);
+            port.end(result)?;
             json!({})
         }
         Command::Serve {
@@ -814,6 +886,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             files,
             song,
             seconds,
+            vice,
         } => {
             if song.is_some() && files.len() > 1 {
                 return Err(Error::Format("--song needs a single file".into()));
@@ -834,7 +907,14 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let first = song.unwrap_or(tunes[0].start);
-            play(cli, &tunes, first, Duration::from_secs(*seconds), timeout)?;
+            play(
+                cli,
+                vice,
+                &tunes,
+                first,
+                Duration::from_secs(*seconds),
+                timeout,
+            )?;
             json!({"files": files.len()})
         }
         Command::Midi {
@@ -844,6 +924,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             sound,
             sounds,
             no_load,
+            vice,
         } => {
             if *list {
                 let names = inputs::list()?;
@@ -855,7 +936,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 }
                 return Ok(cli.json.then(|| json!({"inputs": names})));
             }
-            let library = library::Library::open(sounds)?;
+            let library = open_library(sounds)?;
             let chosen = sound
                 .as_ref()
                 .map(|name| library.choose(Some(name)))
@@ -875,27 +956,21 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 None
             };
 
-            let mut port = open()?;
-            if !no_load {
-                let program = formats::load_program("midi.prg", midi::PROGRAM, None)?;
-                block_on(launcher::send_prg(
-                    &mut port,
-                    &program,
-                    timeout,
-                    &mut report,
-                ))?;
-            }
-            if let Some((_inputs, names)) = opened {
+            let programs = (link::PROGRAM, vice::MIDI);
+            let mut port = start(cli, vice, programs, *no_load)?;
+            let timeout = slow(&port, timeout);
+            let result = if let Some((_inputs, names)) = opened {
                 eprintln!("the C64 keyboard plays notes; Ctrl-C ends this");
                 for name in names {
                     eprintln!("MIDI input: {name}");
                 }
                 let editor = editor::Editor::new(library, chosen.unwrap_or(0));
-                midi::live(&mut port, editor, &input_events, timeout)?;
+                midi::live(&mut port, editor, &input_events, timeout)
             } else {
                 let sound = chosen.and_then(|at| library.get(at));
-                midi::files(&mut port, &songs, sound, timeout)?;
-            }
+                midi::files(&mut port, &songs, sound, timeout)
+            };
+            port.end(result)?;
             json!({"files": files.len()})
         }
         Command::Acid {
@@ -903,24 +978,25 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             patterns,
             input,
             no_load,
+            vice,
         } => {
-            let library = library::Library::open(patterns)?;
+            let library = open_library(patterns)?;
             let first = library.choose(pattern.as_deref())?;
             let (events, input_events) = mpsc::channel();
             let (_inputs, _) = inputs::open(input.as_deref(), &events)?;
-            let mut port = open()?;
-            if !no_load {
-                let program = formats::load_program("acid.prg", midi::PROGRAM, None)?;
-                block_on(launcher::send_prg(
-                    &mut port,
-                    &program,
-                    timeout,
-                    &mut report,
-                ))?;
-            }
+            let programs = (link::PROGRAM, vice::MIDI);
+            let mut port = start(cli, vice, programs, *no_load)?;
+            let timeout = slow(&port, timeout);
             eprintln!("change the pattern on the C64; Ctrl-C ends this");
-            let grid = grid::Grid::new(library, first);
-            acid::live(&mut port, grid, &input_events, timeout)?;
+            let grid = RefCell::new(grid::Grid::new(library, first));
+            let knobs = |grid: &mut grid::Grid| {
+                input_events
+                    .try_iter()
+                    .for_each(|message| grid.midi(message));
+                true
+            };
+            let result = block_on(acid::live(&mut port, &grid, knobs, timeout));
+            port.end(result)?;
             return Ok(None);
         }
         Command::Show {
@@ -931,6 +1007,7 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             save,
             force,
             no_load,
+            vice,
         } => {
             let mode = match (hires, fli) {
                 (true, _) => show::Mode::Hires,
@@ -957,18 +1034,15 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 write_file(output, &data)?;
                 json!({"file": output.display().to_string(), "bytes": data.len()})
             } else {
-                let mut port = open()?;
-                if !no_load {
-                    let program = formats::load_program("show.prg", midi::PROGRAM, None)?;
-                    block_on(launcher::send_prg(
-                        &mut port,
-                        &program,
-                        timeout,
-                        &mut report,
-                    ))?;
-                }
+                let programs = (link::PROGRAM, vice::MIDI);
+                let mut port = start(cli, vice, programs, *no_load)?;
+                let timeout = slow(&port, timeout);
                 let each = seconds.map(Duration::from_secs);
-                show::run(&mut port, &pictures, each, *no_load, timeout)?;
+                let result = show::run(&mut port, &pictures, each, *no_load, timeout);
+                if result.is_ok() {
+                    port.wait(); // the picture goes with it
+                }
+                port.end(result)?;
                 json!({"files": files.len()})
             }
         }

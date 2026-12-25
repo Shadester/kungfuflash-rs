@@ -11,7 +11,8 @@
 //! `$80 | modifiers, PETSCII`.
 
 use crate::font::{self, Glyph};
-use crate::port::block_on;
+use kff_core::block_on;
+use kff_core::picture::PALETTE;
 use kff_core::{Error, Port, Result};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::{Read, Write};
@@ -77,26 +78,6 @@ fn blank_frame(theme: Theme) -> Frame {
     frame[BITMAP..].fill(theme.text << 4 | theme.background);
     frame
 }
-
-/// The C64 colours as RGB (Colodore palette).
-pub const PALETTE: [[u8; 3]; 16] = [
-    [0x00, 0x00, 0x00],
-    [0xff, 0xff, 0xff],
-    [0x81, 0x33, 0x38],
-    [0x75, 0xce, 0xc8],
-    [0x8e, 0x3c, 0x97],
-    [0x56, 0xac, 0x4d],
-    [0x2e, 0x2c, 0x9b],
-    [0xed, 0xf1, 0x71],
-    [0x8e, 0x50, 0x29],
-    [0x55, 0x38, 0x00],
-    [0xc4, 0x6c, 0x71],
-    [0x4a, 0x4a, 0x4a],
-    [0x7b, 0x7b, 0x7b],
-    [0xa9, 0xff, 0x9f],
-    [0x70, 0x6d, 0xeb],
-    [0xb2, 0xb2, 0xb2],
-];
 
 /// The nearest C64 colour.
 fn nearest(r: u8, g: u8, b: u8) -> u8 {
@@ -899,7 +880,7 @@ mod tests {
         for line in text.lines() {
             assert!(line.len() <= 40 && line.bytes().all(|c| (b' '..=b'~').contains(&c)));
         }
-        for viewer in [VIEWER, crate::vice::VIEWER] {
+        for viewer in [VIEWER, crate::vice::TERM] {
             assert!(viewer
                 .windows(text.len())
                 .any(|part| part == text.as_bytes()));

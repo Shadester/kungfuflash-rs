@@ -2,12 +2,12 @@
 //! and its filter. The C64 side is `c64/midi.s`.
 
 use crate::grid::Grid;
-use crate::midi::Link;
+use crate::link::Link;
 use crate::pattern::*;
-use crate::synth::{tone, Changes, REGISTERS};
-use kff_core::{Port, Result};
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use crate::registers::{tone, Changes, REGISTERS};
+use crate::{Port, Result};
+use std::cell::RefCell;
+use web_time::{Duration, Instant};
 
 /// The sound: time passes in `run`, and notes come from `start` and `stop`.
 pub struct Voice {
@@ -173,29 +173,39 @@ impl Sequencer {
     }
 }
 
-/// Plays until the port fails.
-pub fn live<P: Port>(
+/// Plays until `goes_on` says no. It is called often, and can change the pattern.
+pub async fn live<P: Port>(
     port: &mut P,
-    mut grid: Grid,
-    input: &Receiver<[u8; 3]>,
+    grid: &RefCell<Grid>,
+    mut goes_on: impl FnMut(&mut Grid) -> bool,
     timeout: Duration,
 ) -> Result<()> {
-    let mut link = Link::connect(port, timeout)?;
+    let mut link = Link::connect(port, timeout).await?;
     let mut voice = Voice::new(link.pal);
     let mut last = Instant::now();
-    loop {
-        for message in input.try_iter() {
-            grid.midi(message);
-        }
+    // Nothing may keep the grid while the port works.
+    while goes_on(&mut grid.borrow_mut()) {
         let now = Instant::now();
-        voice.run(&grid.pattern.knobs, now - last);
+        let screen = {
+            let mut grid = grid.borrow_mut();
+            voice.run(&grid.pattern.knobs, now - last);
+            grid.run(&mut voice, now);
+            grid.draw()
+        };
         last = now;
-        grid.run(&mut voice, now);
-        let screen = grid.draw();
-        for (code, down) in link.turn(|| voice.changes(&grid.pattern.knobs), &screen)? {
-            grid.key(code, down, &mut voice, Instant::now());
+        let changes = || voice.changes(&grid.borrow().pattern.knobs);
+        let keys = link.turn(changes, &screen).await?;
+        for (code, down) in keys {
+            grid.borrow_mut()
+                .key(code, down, &mut voice, Instant::now());
         }
     }
+    voice.stop();
+    let (knobs, screen) = {
+        let grid = grid.borrow();
+        (grid.pattern.knobs, grid.draw())
+    };
+    link.finish(|| voice.changes(&knobs), &screen).await
 }
 
 #[cfg(test)]
@@ -286,5 +296,62 @@ mod tests {
         assert!(accent.envelope < plain.envelope);
         accent.start(36, true, false);
         assert!(accent.charge > once);
+    }
+
+    /// Answers like `midi.s`, and keeps the last value of the gate.
+    #[derive(Default)]
+    struct C64 {
+        answers: Vec<u8>,
+        gate: u8,
+        started: bool,
+    }
+
+    impl Port for C64 {
+        async fn read(&mut self, buf: &mut [u8], _: Option<Duration>) -> Result<usize> {
+            if self.answers.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.answers.remove(0);
+            Ok(1)
+        }
+
+        async fn write_all(&mut self, mut data: &[u8], _: Option<Duration>) -> Result<()> {
+            while let [first, rest @ ..] = data {
+                data = match first {
+                    0x7e => {
+                        self.answers.push(0x51);
+                        rest
+                    }
+                    0x7f => {
+                        self.answers.push(0x7f);
+                        rest
+                    }
+                    0x80.. => &rest[2 + usize::from(first & 0x7f)..],
+                    register => {
+                        if *register == 4 {
+                            self.gate = rest[0] & 1;
+                            self.started |= self.gate != 0;
+                        }
+                        &rest[1..]
+                    }
+                };
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stopping_ends_the_note() {
+        let library = crate::library::Library::new(None, |_| Ok(())).unwrap();
+        let grid = RefCell::new(Grid::new(library, 0));
+        let mut c64 = C64::default();
+        let mut turns = 20;
+        let goes_on = |_: &mut Grid| {
+            turns -= 1;
+            turns > 0
+        };
+        let second = Duration::from_secs(1);
+        crate::block_on(live(&mut c64, &grid, goes_on, second)).unwrap();
+        assert!(c64.started && c64.gate == 0);
     }
 }

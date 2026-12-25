@@ -1,7 +1,7 @@
 //! `kff serve`: a folder on the computer as a disk drive of the C64.
 //! The other side, and the protocol, is in `c64/serve.s`.
 
-use crate::port::block_on;
+use kff_core::block_on;
 use kff_core::{formats, petscii, Error, Port, Result};
 use std::fs;
 use std::ops::Range;

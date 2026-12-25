@@ -2,8 +2,15 @@
 //! object with `read` and `write` methods; everything else is `kff_core`.
 
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
+use kff_core::grid::Grid;
 use kff_core::helper::{self, ReadFormat, WriteOptions};
-use kff_core::{formats, launcher, petscii, Error, Event, Port, Result};
+use kff_core::library::Library;
+use kff_core::link::{self, Link};
+use kff_core::pattern::{Step, SETTINGS};
+use kff_core::show::{self, Image, Mode};
+use kff_core::sid::{self, Tune};
+use kff_core::{acid, formats, launcher, petscii, Error, Event, Port, Result};
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
 
@@ -134,6 +141,185 @@ pub async fn run(
     )
     .await
     .map_err(fail)
+}
+
+/// Sends one of our own programs, unless it runs already.
+async fn start(port: &mut WebPort, file: &[u8], running: bool, on_event: Function) -> Result<()> {
+    if running {
+        return Ok(());
+    }
+    let program = formats::load_program("kff.prg", file, None)?;
+    launcher::send_prg(port, &program, TIMEOUT, &mut reporter(on_event)).await
+}
+
+#[wasm_bindgen]
+pub struct Picture(Image);
+
+#[wasm_bindgen]
+impl Picture {
+    /// `mode` is what PNG and JPEG become: "multicolour", "hires" or "fli".
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: &[u8], mode: &str) -> JsResult<Picture> {
+        let mode = match mode {
+            "hires" => Mode::Hires,
+            "fli" => Mode::Fli,
+            _ => Mode::Multicolour,
+        };
+        Image::open(data, mode).map(Picture).map_err(fail)
+    }
+
+    /// 320x200 pixels as RGBA, if there is a preview.
+    pub fn preview(&self) -> Option<Vec<u8>> {
+        self.0.preview()
+    }
+
+    /// `running` says that the C64 shows a picture already.
+    pub async fn show(&self, port: JsPort, running: bool, on_event: Function) -> JsResult<()> {
+        let mut port = WebPort(port);
+        let work = async {
+            start(&mut port, link::PROGRAM, running, on_event).await?;
+            let mut link = Link::connect(&mut port, TIMEOUT).await?;
+            if running {
+                show::blank(&mut link).await?;
+            }
+            self.0.show(&mut link, true).await
+        };
+        work.await.map(|_| ()).map_err(fail)
+    }
+}
+
+#[wasm_bindgen]
+pub struct Sid(Tune);
+
+#[wasm_bindgen]
+impl Sid {
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: &[u8]) -> JsResult<Sid> {
+        Tune::parse(data).map(Sid).map_err(fail)
+    }
+
+    /// Title, author and release.
+    #[wasm_bindgen(getter)]
+    pub fn text(&self) -> Vec<String> {
+        self.0.text.to_vec()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn songs(&self) -> u16 {
+        self.0.songs
+    }
+
+    /// The song to start with, counted from 1.
+    #[wasm_bindgen(getter)]
+    pub fn first(&self) -> u16 {
+        self.0.start
+    }
+
+    /// Whether another song can follow without a reset.
+    #[wasm_bindgen(getter)]
+    pub fn returns(&self) -> bool {
+        self.0.returns()
+    }
+
+    /// `running` says that the C64 plays a tune that returns.
+    pub async fn play(
+        &self,
+        port: JsPort,
+        song: u16,
+        running: bool,
+        on_event: Function,
+    ) -> JsResult<()> {
+        let mut port = WebPort(port);
+        let work = async {
+            start(&mut port, sid::PLAYER, running, on_event).await?;
+            if running {
+                port.write_all(&[0], Some(TIMEOUT)).await?;
+            }
+            let song = song.clamp(1, self.0.songs);
+            self.0.send(&mut port, song, TIMEOUT).await
+        };
+        work.await.map_err(fail)
+    }
+}
+
+/// The bass line. It can change while `live` runs.
+#[wasm_bindgen]
+pub struct Acid {
+    grid: RefCell<Grid>,
+    stop: Cell<bool>,
+}
+
+#[wasm_bindgen]
+impl Acid {
+    /// `store` gets the user's patterns as text; `text` is what it got the last
+    /// time.
+    #[wasm_bindgen(constructor)]
+    pub fn new(text: Option<String>, store: Function) -> JsResult<Acid> {
+        let store = move |text: &str| {
+            let done = store.call1(&JsValue::NULL, &text.into());
+            done.map(|_| ()).map_err(js_error)
+        };
+        let library = Library::new(text.as_deref(), store).map_err(fail)?;
+        let mut grid = Grid::new(library, 0);
+        grid.play(false);
+        Ok(Acid {
+            grid: RefCell::new(grid),
+            stop: Cell::new(false),
+        })
+    }
+
+    /// Key, smallest and largest value of each knob.
+    pub fn knobs() -> Array {
+        let knob = |s: &kff_core::pattern::Setting| {
+            Array::of3(&s.key.into(), &s.min.into(), &s.max.into())
+        };
+        SETTINGS.iter().map(knob).collect()
+    }
+
+    /// See `Grid::state`: JSON.
+    pub fn state(&self) -> String {
+        self.grid.borrow().state().to_string()
+    }
+
+    pub fn set(&self, knob: usize, value: u8) {
+        self.grid.borrow_mut().set(knob, value);
+    }
+
+    #[wasm_bindgen(js_name = setStep)]
+    pub fn set_step(&self, at: usize, note: Option<u8>, accent: bool, slide: bool) {
+        let step = Step {
+            note: note.filter(|&n| n < 128),
+            accent,
+            slide,
+        };
+        self.grid.borrow_mut().set_step(at, step);
+    }
+
+    pub fn choose(&self, at: usize) {
+        self.grid.borrow_mut().choose(at);
+    }
+
+    pub fn save(&self, name: &str) -> JsResult<()> {
+        self.grid.borrow_mut().store(name).map_err(fail)
+    }
+
+    pub fn stop(&self) {
+        self.stop.set(true);
+    }
+
+    /// Plays until `stop`.
+    pub async fn live(&self, port: JsPort, running: bool, on_event: Function) -> JsResult<()> {
+        let mut port = WebPort(port);
+        self.stop.set(false);
+        let work = async {
+            start(&mut port, link::PROGRAM, running, on_event).await?;
+            self.grid.borrow_mut().play(true);
+            acid::live(&mut port, &self.grid, |_| !self.stop.get(), TIMEOUT).await
+        };
+        let result = work.await;
+        self.grid.borrow_mut().play(false);
+        result.map_err(fail)
+    }
 }
 
 /// Runs a program through the helper.

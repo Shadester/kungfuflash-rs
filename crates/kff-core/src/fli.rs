@@ -3,8 +3,8 @@
 //! that does it is made here for one picture and one video standard.
 
 use crate::picture::{choose, dither, fit};
+use crate::{Error, Result};
 use image::DynamicImage;
-use kff_core::{Error, Result};
 
 const LINES: usize = 200;
 /// Where the program goes, and where `midi.s` says if it must end.
@@ -128,6 +128,28 @@ impl Fli {
         }
         fli.frames.push(frame);
         fli
+    }
+
+    /// The colours that the C64 shows at a place, in both frames.
+    pub fn pixels(&self, x: usize, y: usize) -> [u8; 2] {
+        let show = |frame: &Frame, x: usize| {
+            let cell = y / 8 * 40 + x / 8;
+            if x < 24 {
+                return self.backgrounds[y];
+            }
+            // The last three lines have the colours of the one above.
+            let screen = frame.screens[y.min(196) % 8 * 1024 + cell];
+            match frame.bitmap[cell * 8 + y % 8] >> (6 - x % 8 / 2 * 2) & 3 {
+                0 => self.backgrounds[y],
+                1 => screen >> 4,
+                2 => screen & 15,
+                _ => self.colours[cell] & 15,
+            }
+        };
+        let first = show(&self.frames[0], x);
+        // The second one is half a pixel to the right.
+        let second = self.frames.get(1).map(|f| show(f, x.saturating_sub(1)));
+        [first, second.unwrap_or(first)]
     }
 
     /// A file for FLI Designer, which has one frame and a black background.
@@ -304,7 +326,7 @@ mod tests {
         let colour =
             |x: u32, y: u32| [0, 7, y as usize % 7 + 8, y as usize % 6 + 1][x as usize % 4];
         let image = image::RgbImage::from_fn(148, 200, |x, y| {
-            image::Rgb(crate::term::PALETTE[colour(x, y)])
+            image::Rgb(crate::picture::PALETTE[colour(x, y)])
         });
         let image =
             DynamicImage::from(image).resize_exact(296, 200, image::imageops::FilterType::Nearest);

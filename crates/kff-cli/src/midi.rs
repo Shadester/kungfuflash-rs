@@ -1,22 +1,16 @@
 //! `kff midi`: plays the SID from MIDI inputs, the C64 keyboard and MIDI files.
 //! The other side, and the protocol, is in `c64/midi.s`.
 
-use crate::editor::{self, Editor, Screen, SCREEN};
+use crate::editor::Editor;
 use crate::midifile::Song;
-use crate::port::block_on;
 use crate::sound::{drum, for_instrument, Sound};
 use crate::synth::{Synth, DRUMS, TICKS};
-use kff_core::{Error, Port, Result};
+use kff_core::block_on;
+use kff_core::link::Link;
+use kff_core::screen::{self, Screen};
+use kff_core::{Port, Result};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
-
-pub const PROGRAM: &[u8] = include_bytes!("../c64/midi.prg");
-
-const STORED: u8 = 0x7f;
-const HELLO: u8 = 0x7e;
-const START: u8 = 0x7d;
-/// The C64 ends the notes after a second without a byte.
-const ALIVE: Duration = Duration::from_millis(250);
 
 /// Finds the messages in a MIDI stream.
 #[derive(Default)]
@@ -48,170 +42,6 @@ impl Parser {
     }
 }
 
-/// The C64: gets changes one batch at a time, so that nothing piles up.
-pub struct Link<'a, P> {
-    port: &'a mut P,
-    timeout: Duration,
-    waiting: bool,
-    last: Instant,
-    screen: [Option<u8>; SCREEN],
-    pub pal: bool,
-}
-
-impl<'a, P: Port> Link<'a, P> {
-    pub fn connect(port: &'a mut P, timeout: Duration) -> Result<Self> {
-        let end = Instant::now() + timeout;
-        // The C64 may still be starting, so ask again.
-        'ask: loop {
-            block_on(port.write_all(&[HELLO], Some(timeout)))?;
-            let again = Instant::now() + Duration::from_secs(1);
-            while Instant::now() < again {
-                let mut byte = [0];
-                let n = block_on(port.read(&mut byte, Some(Duration::from_millis(100))))?;
-                if n > 0 && byte[0] & 0xfe == 0x50 {
-                    return Ok(Link {
-                        port,
-                        timeout,
-                        waiting: false,
-                        last: Instant::now(),
-                        screen: [None; SCREEN],
-                        pal: byte[0] == 0x51,
-                    });
-                }
-            }
-            if Instant::now() >= end {
-                break 'ask;
-            }
-        }
-        Err(Error::Timeout(
-            "no answer from the synthesizer on the C64".into(),
-        ))
-    }
-
-    /// The keys that went down within `time`, or sooner if there are some.
-    pub fn keys(&mut self, time: Duration) -> Result<Vec<u8>> {
-        let mut bytes = [0; 64];
-        let n = block_on(self.port.read(&mut bytes, Some(time)))?;
-        let mut keys = Vec::new();
-        for &byte in &bytes[..n] {
-            match byte {
-                STORED => self.waiting = false,
-                0x80..=0xbf => keys.push(byte & 0x3f),
-                _ => {}
-            }
-        }
-        Ok(keys)
-    }
-
-    /// Waits until the C64 has done everything so far. Returns the keys that went
-    /// down meanwhile.
-    pub fn settle(&mut self) -> Result<Vec<u8>> {
-        block_on(self.port.write_all(&[STORED], Some(self.timeout)))?;
-        self.waiting = true;
-        let mut keys = Vec::new();
-        let end = Instant::now() + self.timeout;
-        while self.waiting {
-            if Instant::now() > end {
-                return Err(Error::Timeout("the C64 does not answer any more".into()));
-            }
-            keys.extend(self.keys(Duration::from_millis(50))?);
-        }
-        Ok(keys)
-    }
-
-    /// Starts the program at `fli::PROGRAM`. Any byte ends it, but send only one:
-    /// `settle` does.
-    pub fn start(&mut self) -> Result<()> {
-        block_on(self.port.write_all(&[START], Some(self.timeout)))
-    }
-
-    /// Stores memory and waits until it is there. Returns the keys that went
-    /// down meanwhile.
-    pub fn store(&mut self, address: u16, data: &[u8]) -> Result<Vec<u8>> {
-        let mut keys = Vec::new();
-        // Parts, so that a slow link does not look like a dead one.
-        for (i, part) in data.chunks(1000).enumerate() {
-            let mut out = Vec::new();
-            for (j, record) in part.chunks(127).enumerate() {
-                out.push(0x80 | record.len() as u8);
-                let at = address + (1000 * i + 127 * j) as u16;
-                out.extend_from_slice(&at.to_le_bytes());
-                out.extend_from_slice(record);
-            }
-            block_on(self.port.write_all(&out, Some(self.timeout)))?;
-            keys.extend(self.settle()?);
-        }
-        Ok(keys)
-    }
-
-    /// Sends what has changed if the C64 is ready. Returns the keys that went
-    /// down or up, after at most about 2 ms.
-    pub fn turn(
-        &mut self,
-        changes: impl FnOnce() -> Vec<(u8, u8)>,
-        screen: &[u8; SCREEN],
-    ) -> Result<Vec<(u8, bool)>> {
-        let mut keys = Vec::new();
-        let mut bytes = [0; 64];
-        let n = block_on(self.port.read(&mut bytes, Some(Duration::from_millis(2))))?;
-        for &byte in &bytes[..n] {
-            match byte {
-                STORED => self.waiting = false,
-                _ if byte & 0x40 == 0 => keys.push((byte & 0x3f, byte & 0x80 != 0)),
-                _ => {}
-            }
-        }
-        if self.waiting {
-            if self.last.elapsed() > self.timeout {
-                return Err(Error::Timeout("the C64 does not answer any more".into()));
-            }
-            return Ok(keys);
-        }
-        let mut out: Vec<u8> = changes().iter().flat_map(|&(r, v)| [r, v]).collect();
-        // Drawing must not hold up the notes.
-        self.draw(screen, if out.is_empty() { 40 } else { 8 }, &mut out);
-        if !out.is_empty() || self.last.elapsed() > ALIVE {
-            out.push(STORED);
-            block_on(self.port.write_all(&out, Some(self.timeout)))?;
-            self.waiting = true;
-            self.last = Instant::now();
-        }
-        Ok(keys)
-    }
-
-    /// Adds the first part of the screen that differs.
-    fn draw(&mut self, screen: &[u8; SCREEN], limit: usize, out: &mut Vec<u8>) {
-        let differs = |at: usize| self.screen[at] != Some(screen[at]);
-        let Some(start) = (0..SCREEN).find(|&at| differs(at)) else {
-            return;
-        };
-        let end = (start..SCREEN.min(start + limit))
-            .rfind(|&at| differs(at))
-            .unwrap_or(start)
-            + 1;
-        out.push(0x80 | (end - start) as u8);
-        out.extend_from_slice(&(0x0400 + start as u16).to_le_bytes());
-        out.extend_from_slice(&screen[start..end]);
-        for at in start..end {
-            self.screen[at] = Some(screen[at]);
-        }
-    }
-
-    /// Ends the notes and waits until the C64 knows.
-    fn finish(&mut self, synth: &mut Synth) -> Result<()> {
-        synth.silence();
-        let screen = Screen::new().0;
-        for _ in 0..3 {
-            // The first may still wait for an earlier answer.
-            self.turn(|| synth.changes(), &screen)?;
-            while self.waiting {
-                self.turn(|| synth.changes(), &screen)?;
-            }
-        }
-        Ok(())
-    }
-}
-
 /// Calls `tick` as often as it should.
 struct Clock(Instant);
 
@@ -235,7 +65,7 @@ pub fn live<P: Port>(
     input: &Receiver<[u8; 3]>,
     timeout: Duration,
 ) -> Result<()> {
-    let mut link = Link::connect(port, timeout)?;
+    let mut link = block_on(Link::connect(port, timeout))?;
     let mut synth = Synth::new(link.pal, editor.sound());
     let mut clock = Clock(Instant::now());
     loop {
@@ -244,13 +74,13 @@ pub fn live<P: Port>(
         }
         editor.wait(&mut synth, Instant::now());
         clock.run(&mut synth);
-        for (code, down) in link.turn(|| synth.changes(), &editor.draw())? {
+        for (code, down) in block_on(link.turn(|| synth.changes(), &editor.draw()))? {
             editor.key(code, down, &mut synth, Instant::now());
         }
     }
 }
 
-fn minutes(time: Duration) -> String {
+pub fn minutes(time: Duration) -> String {
     let seconds = time.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -262,7 +92,7 @@ pub fn files<P: Port>(
     sound: Option<&Sound>,
     timeout: Duration,
 ) -> Result<()> {
-    let mut link = Link::connect(port, timeout)?;
+    let mut link = block_on(Link::connect(port, timeout))?;
     let mut at = 0;
     while let Some((name, song)) = songs.get(at) {
         eprintln!("{name} ({})", minutes(song.length));
@@ -310,20 +140,21 @@ pub fn files<P: Port>(
             screen.line(5, &format!("{shown} OF {}{state}", minutes(song.length)));
             screen.line(22, "SPACE: PAUSE");
             screen.line(23, "N: NEXT FILE    P: PREVIOUS FILE");
-            for (code, down) in link.turn(|| synth.changes(), &screen.0)? {
+            for (code, down) in block_on(link.turn(|| synth.changes(), &screen.0))? {
                 match code {
                     _ if !down => {}
-                    editor::SPACE => {
+                    screen::SPACE => {
                         paused = !paused;
                         synth.silence();
                     }
-                    editor::N if at + 1 < songs.len() => break 'song at + 1,
-                    editor::P => break 'song at.saturating_sub(1),
+                    screen::N if at + 1 < songs.len() => break 'song at + 1,
+                    screen::P => break 'song at.saturating_sub(1),
                     _ => {}
                 }
             }
         };
-        link.finish(&mut synth)?;
+        synth.silence();
+        block_on(link.finish(|| synth.changes(), &Screen::new().0))?;
         at = next;
     }
     Ok(())
@@ -332,6 +163,8 @@ pub fn files<P: Port>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kff_core::link::{HELLO, START, STORED};
+    use kff_core::screen::SCREEN;
     use std::collections::VecDeque;
 
     #[test]
@@ -414,7 +247,7 @@ mod tests {
 
     #[test]
     fn a_picture_arrives() {
-        let picture = crate::picture::Picture {
+        let picture = kff_core::picture::Picture {
             bitmap: (0..8000).map(|i| (i % 251) as u8).collect(),
             screen: vec![0x12; 1000],
             multicolour: Some((vec![3; 1000], 6)),
@@ -477,8 +310,7 @@ mod tests {
             out: VecDeque::new(),
             gates: 0,
         };
-        let library =
-            crate::library::Library::<Sound>::open(std::path::Path::new("/nonexistent")).unwrap();
+        let library = crate::library::Library::<Sound>::new(None, |_| Ok(())).unwrap();
         let songs = [("test".to_string(), song)];
         files(&mut c64, &songs, library.get(0), ms(1000)).unwrap();
         assert_eq!(c64.gates, 2);

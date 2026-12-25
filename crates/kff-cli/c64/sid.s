@@ -1,5 +1,5 @@
 ; The C64 side of `kff sid`: receives a tune and plays it. It runs in the tape
-; buffer and in the free memory at $02a7, so a tune can use everything from
+; buffer and in the free memory at $02a7 and $0200, so a tune can use everything from
 ; $0400 on.
 ;
 ; C64 to host: "R" when ready for a tune, "N" or "P" when that key is pressed.
@@ -7,12 +7,15 @@
 ; below; length 0 starts the tune. A byte while it plays asks for the next one.
 ;
 ;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ sid.s -o sid.prg && rm sid.o
+;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ --asm-define ACIA sid.s -o sid-vice.prg && rm sid.o
 
 .include "usb.inc"
 
 RESIDENT = $0334
 EXTRA   = $02a7
+CLOCK   = $0200
 PORT    = $01
+TIME    = $0400+40*9            ; the host puts the colon there
 
         jsr $e544               ; clear the screen
         sei
@@ -28,6 +31,11 @@ copy:   lda image,x
         sta EXTRA,x
         inx
         cpx #$0300-EXTRA
+        bne :-
+        ldx #clock_end-clock_image
+:       lda clock_image-1,x
+        sta CLOCK-1,x
+        dex
         bne :-
         jmp receive
 
@@ -83,8 +91,7 @@ start:  lda #$25                ; the KERNAL's 60 Hz, unless the tune sets it
         sta $dc04
         lda #$40
         sta $dc05
-        lda #$11
-        sta $dc0e
+        jsr zero
         lda #$0f
         sta $d418
         lda mask
@@ -117,6 +124,7 @@ timer:  lda $dc0d
         sta PORT
         jsr play
         jsr keys
+        jsr clock
         jmp wait
 again:  lda USB_DATA
         jmp receive
@@ -166,3 +174,41 @@ held:   .byte 0
 .assert * <= $0300, error, "too long"
 .reloc
         .res $0300-EXTRA-(*-extra)
+
+clock_image:
+.org CLOCK
+; Show the time. The host stores RTS here if the tune needs the screen.
+clock:  lda $dc0a               ; minutes, in BCD
+        ldx #0
+        jsr two
+        lda $dc09               ; seconds
+        ldx #3
+two:    pha
+        lsr
+        lsr
+        lsr
+        lsr
+        ora #'0'
+        sta TIME,x
+        pla
+        and #$0f
+        ora #'0'
+        sta TIME+1,x
+        rts
+
+; Start the timer for the tune, and the time.
+zero:   lda $02a6               ; 1 for PAL: the clock counts 50 Hz, not 60
+        lsr
+        ror
+        ora #$11
+        sta $dc0e
+        lda #0
+        ldx #3
+        sta $dc0f
+:       sta $dc08,x             ; from hours to tenths, which start it
+        dex
+        bpl :-
+        rts
+.assert * <= $0259, error, "too long"
+.reloc
+clock_end:

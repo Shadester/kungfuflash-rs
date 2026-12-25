@@ -13,6 +13,7 @@
 ; After a second without a byte the notes end, as the host is gone.
 ;
 ;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ midi.s -o midi.prg && rm midi.o
+;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ --asm-define ACIA midi.s -o midi-vice.prg && rm midi.o
 
 .include "usb.inc"
 

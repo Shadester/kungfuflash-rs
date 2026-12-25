@@ -280,4 +280,39 @@ mod tests {
         }
         (0..=127).for_each(|program| drop(for_instrument(program)));
     }
+
+    #[test]
+    fn file_keeps_sounds_and_mistakes_are_errors() {
+        let path = std::env::temp_dir().join(format!("kff-sounds-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut library = crate::open_library::<Sound>(&path).unwrap();
+        let first = library.save(Sound::new("MINE", &[(ATTACK, 3)])).unwrap();
+        library.save(Sound::new("OTHER", &[])).unwrap();
+        // Replaced in place.
+        let again = library.save(Sound::new("MINE", &[(ATTACK, 4)])).unwrap();
+        assert_eq!(first, again);
+        assert!(library.save(Sound::new("LEAD", &[])).is_err());
+        assert!(library.save(Sound::new("", &[])).is_err());
+
+        let library = crate::open_library::<Sound>(&path).unwrap();
+        assert_eq!(library.get(first).unwrap().values[ATTACK], 4);
+        assert_eq!(library.find("other"), Some(first + 1));
+
+        for bad in [
+            "{",
+            "{}",
+            "[1]",
+            r#"[{"attack": 1}]"#,
+            r#"[{"name": "A", "attack": 16}]"#,
+            r#"[{"name": "A", "attack": "saw"}]"#,
+            r#"[{"name": "A", "wave": 1}]"#,
+            r#"[{"name": "A", "volume": 1}]"#,
+            r#"[{"name": "LEAD"}]"#,
+            r#"[{"name": "THIS NAME IS TOO LONG"}]"#,
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(crate::open_library::<Sound>(&path).is_err(), "{bad}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
 }

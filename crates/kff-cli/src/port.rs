@@ -2,10 +2,7 @@
 
 use kff_core::{Error, Port, Result};
 use serialport::{ClearBuffer, SerialPort, SerialPortType};
-use std::future::Future;
 use std::io::{ErrorKind, Read, Write};
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -13,14 +10,6 @@ const USB_VID: u16 = 0x0483;
 const USB_PID: u16 = 0x5740;
 /// Setting this line rate makes the cartridge restart into its menu.
 const RESET_BAUD: u32 = 1200;
-
-/// Runs a future that only does blocking I/O, so it is ready at once.
-pub fn block_on<F: Future>(future: F) -> F::Output {
-    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(value) => value,
-        Poll::Pending => unreachable!("serial futures never wait"),
-    }
-}
 
 pub struct Cartridge {
     pub path: String,

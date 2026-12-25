@@ -1,9 +1,9 @@
 //! `kff debug`: look into a running C64 program. The C64 side is in
 //! `c64/debug.s`; everything beyond memory access happens here.
 
-use crate::port::block_on;
 use crate::screenshot::{Picture, ALL_RAM};
 use crate::serve::overlaps;
+use kff_core::block_on;
 use kff_core::formats::Program;
 use kff_core::{petscii, Error, Port, Result};
 use std::collections::BTreeSet;

@@ -14,17 +14,18 @@ for the Commodore 64, written in Rust:
     and MIDI files,
   - use the C64 as a [terminal](#terminal-on-the-c64),
   - [debug](#debugger) and [test](#tests-on-the-c64) your own programs,
-- a web page that runs programs and copies disks and tapes from the browser:
+- a [web page](#web-version) that runs programs, shows pictures, plays SID files and
+  bass lines, and copies disks and tapes from the browser:
   <https://www.shinynewthings.net/kungfuflash-rs/>
 
-![The web page with a disk image listed and output from the C64 in the monitor](docs/screenshot.png)
+![The web page with a picture and a bass line that plays](docs/screenshot.png)
 
-*The web version, shown with a simulated cartridge.*
+*The web version, connected to the VICE emulator.*
 
 > **Status:** not yet tested on a real cartridge. The bytes sent to the C64
 > match the original `ef3usb` client for every command that both have, checked
-> against a simulated C64. `term`, `serve`, `debug`, `sid`, `midi` and
-> `test FILE` were tested in the VICE emulator.
+> against a simulated C64. `term`, `serve`, `debug`, `sid`, `midi`,
+> `show`, `acid` and `test FILE` were tested in the VICE emulator.
 
 ## Install
 
@@ -141,6 +142,20 @@ shows its PRG and P00 files. `--device 9` leaves device 8 to a real drive.
 - It uses `$CD00-$CFFF`. `SYS 52480` turns it on again after RUN/STOP+RESTORE.
 - After you restart `kff`, use `kff serve --no-load` to keep the C64 as it is.
 
+## Without a cartridge
+
+`acid`, `midi`, `show`, `sid` and `term` also run in the
+[VICE](https://vice-emu.sourceforge.io) emulator:
+
+```sh
+kff acid --vice
+kff sid tune.sid --vice
+kff show photo.jpg --vice=/path/to/x64sc     # if it is not in your PATH
+```
+
+The emulated serial port is slow: a picture takes about 20 seconds, and a SID file
+often more than 10. Closing the window ends `kff`.
+
 ## SID files
 
 ```sh
@@ -160,6 +175,9 @@ While it plays, type a command and press Enter:
 | `p` | Previous song |
 | a number | That song |
 | `q` | Quit; the music plays on |
+
+The played time shows on the C64 and in the terminal. RSID files and tunes that use
+the screen memory show none on the C64.
 
 On the C64, the N and P keys do the same, except in tunes that take over the
 interrupts (RSID).
@@ -306,9 +324,7 @@ kff term --blue                 # light blue on blue, like C64 BASIC
 kff term --vice                 # in the VICE emulator, no cartridge needed
 ```
 
-`--vice` starts `x64sc` from [VICE](https://vice-emu.sourceforge.io); use
-`--vice=PATH` if it is not in your `PATH`. The emulated serial port is slow, so
-a full screen takes a few seconds. Closing the window ends the session.
+With [`--vice`](#without-a-cartridge), a full screen takes a few seconds.
 
 On Windows the shell is the one in `COMSPEC`, usually `cmd.exe`. If a command
 installed as a script does not start, run it through the shell:
@@ -469,6 +485,14 @@ kff test test.prg
 `--timeout` is the longest silence, 10 seconds by default.
 
 ## Web version
+
+<https://www.shinynewthings.net/kungfuflash-rs/>
+
+Choose a program, a disk or tape image, a [picture](#pictures) or a
+[SID file](#sid-files), and the page shows what it can do with it. Pictures have a
+preview, except NUFLI. The [bass line](#acid-bass-line) has its steps and knobs on
+the page, and the keys on the C64 work too. Your patterns stay in the browser.
+`serve`, `term`, `debug`, `test FILE` and `midi` are only in `kff`.
 
 It uses [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API):
 Chrome, Edge or Opera on a computer. Safari does not support it. Your files stay

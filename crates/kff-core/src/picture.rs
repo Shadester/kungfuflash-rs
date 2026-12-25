@@ -1,10 +1,29 @@
 //! Pictures for the bitmap modes of the C64: the common file formats, and
 //! conversion from PNG and JPEG.
 
-use crate::term::PALETTE;
+use crate::{Error, Result};
 use image::{imageops, DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
-use kff_core::{Error, Result};
 use std::io::Cursor;
+
+/// The C64 colours as RGB (Colodore palette).
+pub const PALETTE: [[u8; 3]; 16] = [
+    [0x00, 0x00, 0x00],
+    [0xff, 0xff, 0xff],
+    [0x81, 0x33, 0x38],
+    [0x75, 0xce, 0xc8],
+    [0x8e, 0x3c, 0x97],
+    [0x56, 0xac, 0x4d],
+    [0x2e, 0x2c, 0x9b],
+    [0xed, 0xf1, 0x71],
+    [0x8e, 0x50, 0x29],
+    [0x55, 0x38, 0x00],
+    [0xc4, 0x6c, 0x71],
+    [0x4a, 0x4a, 0x4a],
+    [0x7b, 0x7b, 0x7b],
+    [0xa9, 0xff, 0x9f],
+    [0x70, 0x6d, 0xeb],
+    [0xb2, 0xb2, 0xb2],
+];
 
 const BITMAP: usize = 8000;
 const CELLS: usize = 1000;
@@ -68,6 +87,23 @@ impl Picture {
                 border: BLACK,
             }),
             _ => None,
+        }
+    }
+
+    /// The colour that the C64 shows at a place.
+    pub fn pixel(&self, x: usize, y: usize) -> u8 {
+        let cell = y / 8 * 40 + x / 8;
+        let byte = self.bitmap[cell * 8 + y % 8];
+        let screen = self.screen[cell];
+        match &self.multicolour {
+            Some((colours, background)) => match byte >> (6 - (x % 8 / 2) * 2) & 3 {
+                0 => *background,
+                1 => screen >> 4,
+                2 => screen & 15,
+                _ => colours[cell] & 15,
+            },
+            None if byte >> (7 - x % 8) & 1 != 0 => screen >> 4,
+            None => screen & 15,
         }
     }
 
@@ -260,23 +296,6 @@ pub fn choose(counts: &[u32; 16], fixed: &[u8], room: usize) -> (u64, Vec<u8>) {
 mod tests {
     use super::*;
 
-    /// The colour that the C64 shows at a place.
-    fn pixel(p: &Picture, x: usize, y: usize) -> u8 {
-        let cell = y / 8 * 40 + x / 8;
-        let byte = p.bitmap[cell * 8 + y % 8];
-        let screen = p.screen[cell];
-        match &p.multicolour {
-            Some((colours, background)) => match byte >> (6 - (x % 8 / 2) * 2) & 3 {
-                0 => *background,
-                1 => screen >> 4,
-                2 => screen & 15,
-                _ => colours[cell],
-            },
-            None if byte >> (7 - x % 8) & 1 != 0 => screen >> 4,
-            None => screen & 15,
-        }
-    }
-
     fn stripes(width: u32, height: u32, colours: &[u8]) -> DynamicImage {
         let n = colours.len() as u32;
         RgbImage::from_fn(width, height, |x, _| {
@@ -291,7 +310,7 @@ mod tests {
         for hires in [false, true] {
             let picture = Picture::convert(&stripes(320, 200, &colours), hires);
             for (i, &colour) in colours.iter().enumerate() {
-                assert_eq!(pixel(&picture, 80 * i + 40, 100), colour, "hires {hires}");
+                assert_eq!(picture.pixel(80 * i + 40, 100), colour, "hires {hires}");
             }
         }
     }
@@ -303,17 +322,17 @@ mod tests {
             Rgb(PALETTE[[0, 1, 2, 5][(x / 2 % 4) as usize]])
         });
         let picture = Picture::convert(&image.into(), false);
-        let shown = [0, 2, 4, 6].map(|x| pixel(&picture, 160 + x, 100));
+        let shown = [0, 2, 4, 6].map(|x| picture.pixel(160 + x, 100));
         assert_eq!(shown, [0, 1, 2, 5]);
     }
 
     #[test]
     fn other_shapes_have_black_sides() {
         let picture = Picture::convert(&stripes(10, 1000, &[1]), true);
-        assert_eq!(pixel(&picture, 160, 100), 1);
-        assert_eq!(pixel(&picture, 100, 100), BLACK);
+        assert_eq!(picture.pixel(160, 100), 1);
+        assert_eq!(picture.pixel(100, 100), BLACK);
         let picture = Picture::convert(&stripes(3000, 1, &[1]), false);
-        assert_eq!(pixel(&picture, 160, 20), BLACK);
+        assert_eq!(picture.pixel(160, 20), BLACK);
     }
 
     #[test]
@@ -328,7 +347,7 @@ mod tests {
         doodle[2] = 0x15;
         doodle[2 + 1024] = 0x80;
         let doodle = Picture::from_c64(&doodle).unwrap();
-        assert_eq!((pixel(&doodle, 0, 0), pixel(&doodle, 1, 0)), (1, 5));
+        assert_eq!((doodle.pixel(0, 0), doodle.pixel(1, 0)), (1, 5));
 
         assert!(Picture::from_c64(&[0; 10002]).is_none());
         for file in [&b""[..], &[0; 10002], b"\x89PNG\r\n\x1a\n"] {

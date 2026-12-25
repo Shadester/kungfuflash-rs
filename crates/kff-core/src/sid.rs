@@ -1,15 +1,18 @@
 //! `kff sid`: SID files, played by the C64 itself. The file holds the 6502
 //! code of the tune; `c64/sid.s` receives and calls it.
 
-use crate::port::block_on;
-use kff_core::{Error, Port, Result};
+use crate::screen::screen_codes;
+use crate::{Error, Port, Result};
 use std::time::Duration;
 
-pub const PLAYER: &[u8] = include_bytes!("../c64/sid.prg");
+pub const PLAYER: &[u8] = include_bytes!("../../kff-cli/c64/sid.prg");
 /// The parameters at the start of the player: JMP init, JMP play, song, $01,
 /// mode, interrupt mask.
 const PARAMETERS: u16 = 0x0334;
 const SCREEN: u16 = 0x0400;
+/// The code of the player that shows the time, and its place on the screen.
+const CLOCK: u16 = 0x0200;
+const TIME: u16 = SCREEN + 40 * 9;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode {
@@ -27,6 +30,8 @@ pub struct Tune {
     data: Vec<u8>,
     speed: u32,
     rsid: bool,
+    /// It uses no memory outside its data, or does not say so.
+    tidy: bool,
     pub songs: u16,
     pub start: u16,
     /// Title, author and release.
@@ -79,6 +84,7 @@ impl Tune {
             data: data.to_vec(),
             speed: u32::from_be_bytes([file[0x12], file[0x13], file[0x14], file[0x15]]),
             rsid,
+            tidy: word(4) < 2 || file.get(0x78) != Some(&0xff),
             songs,
             start: word(0x10).clamp(1, songs),
             text: [text(0x16), text(0x36), text(0x56)],
@@ -140,6 +146,14 @@ impl Tune {
                 store(SCREEN + 40 * row, &screen_codes(text));
             }
         }
+        // A tune that shares the screen, or never returns, gets no time.
+        let time = self.load >= SCREEN + 1000 && self.returns() && self.tidy;
+        const RTS: u8 = 0x60;
+        const LDA: u8 = 0xad;
+        store(CLOCK, &[if time { LDA } else { RTS }]);
+        if time {
+            store(TIME, b"00:00");
+        }
         store(self.load, &self.data);
         let mode = self.mode(song);
         let [init_low, init_high] = self.init.to_le_bytes();
@@ -165,11 +179,14 @@ impl Tune {
     }
 
     /// Sends the tune to the player, which starts it.
-    pub fn send<P: Port>(&self, port: &mut P, song: u16, timeout: Duration) -> Result<()> {
+    pub async fn send<P: Port>(&self, port: &mut P, song: u16, timeout: Duration) -> Result<()> {
         let timeout = Some(timeout);
         loop {
-            match block_on(port.read_byte(timeout, "answer from the SID player"))? {
-                b'R' => return block_on(port.write_all(&self.records(song), timeout)),
+            match port
+                .read_byte(timeout, "answer from the SID player")
+                .await?
+            {
+                b'R' => return port.write_all(&self.records(song), timeout).await,
                 b'N' | b'P' => {} // a key, just before it stopped
                 b => {
                     return Err(Error::Protocol(format!(
@@ -206,18 +223,6 @@ pub fn choose(
 
 pub const CONTROLS: &str = "Enter or n: next song, p: previous, a number: that song, q: quit";
 
-pub fn screen_codes(text: &str) -> [u8; 40] {
-    let mut line = [b' '; 40];
-    for (out, c) in line.iter_mut().zip(text.chars()) {
-        *out = match c.to_ascii_uppercase() {
-            c @ ' '..='?' => c as u8,
-            c @ '@'..='Z' => c as u8 - 0x40,
-            _ => b'?',
-        };
-    }
-    line
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,7 +248,9 @@ mod tests {
         assert_eq!(tune.mode(2), Mode::Timer);
         let sent = tune.records(2);
         assert_eq!(sent[..7], [40, 0x28, 0x04, 20, 21, 14, 5]);
-        let data = &sent[6 * 43..];
+        // The clock, and the time
+        assert_eq!(sent[6 * 43..][..4], [1, 0, 2, 0xad]);
+        let data = &sent[6 * 43 + 4 + 8..];
         assert_eq!(data[..4], [255, 0x00, 0x10, 7]);
         assert_eq!(data[258..262], [45, 0xff, 0x10, 7]);
         assert_eq!(

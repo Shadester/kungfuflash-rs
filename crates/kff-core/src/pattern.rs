@@ -2,7 +2,7 @@
 
 use crate::library::{check_name, Item};
 use serde_json::{Map, Value};
-use std::time::Duration;
+use web_time::Duration;
 
 pub const STEPS: usize = 16;
 

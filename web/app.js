@@ -11,6 +11,13 @@ const HELPER_URL =
 const HELPER_SHA256 = "521370467c1b6dd31a6cf5845e93c15946eb3593135e8056d6d3f8b6cb2ad391";
 
 let file = null; // { name, data }
+let picture = null;
+let sid = null; // { tune, song }
+let sidStarted = null; // when the song that plays began
+let acid = null;
+// Which of our programs the C64 runs: "show", "sid" or "acid". "unknown" is
+// something that only a reset ends; null may be the launcher.
+let running = null;
 let working = false;
 let log = [];
 let logSize = 0;
@@ -19,6 +26,7 @@ const serial = new Serial({
   onData: receive,
   onClose: () => {
     status("Disconnected");
+    running = null;
     update();
   },
 });
@@ -29,6 +37,8 @@ function status(text, isError = false) {
 }
 
 function update() {
+  if (running === null) sidStarted = null;
+  showTime();
   const connected = Boolean(serial.port);
   for (const el of document.querySelectorAll("[data-needs]")) {
     el.disabled = working || !connected || (el.dataset.needs === "file" && !file);
@@ -60,6 +70,13 @@ function append(text) {
 }
 
 function receive(bytes) {
+  if (running === "sid") {
+    // Keys on the C64, not text.
+    const key = String.fromCharCode(bytes.at(-1));
+    if (key === "N") changeSong(1);
+    if (key === "P") changeSong(-1);
+    return;
+  }
   log.push(bytes);
   logSize += bytes.length;
   while (logSize > LOG_LIMIT && log.length > 1) logSize -= log.shift().length;
@@ -96,7 +113,10 @@ async function transfer(label, action) {
   } catch (error) {
     status(`${label}: ${error.message}`, true);
     // A cancelled write leaves the stream unusable.
-    if (error.message.includes("cancelled")) await serial.close();
+    if (error.message.includes("cancelled")) {
+      await serial.close();
+      running = null;
+    }
   } finally {
     serial.end();
     working = false;
@@ -137,37 +157,232 @@ function onPick(id, use) {
 }
 
 const run = (entry) =>
-  transfer(`Run ${entry ?? file.name}`, () => kff.run(serial, file.name, file.data, entry, onEvent));
+  transfer(`Run ${entry ?? file.name}`, async () => {
+    sidStarted = null;
+    running = "unknown";
+    await kff.run(serial, file.name, file.data, entry, onEvent);
+  });
 
+// ---- pictures, SID files and the bass line ----
+
+/** Calls `action(again)`. `again` says that the C64 runs `program` already. */
+async function play(program, action, returns = true) {
+  const again = running === program;
+  sidStarted = null;
+  if (running && !again) await serial.reset();
+  running = "unknown"; // also if this fails
+  await action(again);
+  if (returns) running = program;
+  if (program === "sid") sidStarted = Date.now();
+}
+
+function showTime() {
+  const seconds = Math.floor((Date.now() - sidStarted) / 1000);
+  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  $("sid-time").textContent = sidStarted === null ? "" : time;
+}
+
+function convert() {
+  picture?.free();
+  picture = null;
+  picture = new kff.Picture(file.data, $("mode").value);
+  const pixels = picture.preview();
+  $("preview").hidden = !pixels;
+  $("no-preview").hidden = Boolean(pixels);
+  if (pixels) {
+    const image = new ImageData(new Uint8ClampedArray(pixels), 320, 200);
+    $("preview").getContext("2d").putImageData(image, 0, 0);
+  }
+}
+
+function showSong() {
+  $("sid-song").textContent = `Song ${sid.song} of ${sid.tune.songs}`;
+}
+
+const playSong = () =>
+  transfer(`Song ${sid.song} of ${sid.tune.songs}`, () =>
+    play("sid", (again) => sid.tune.play(serial, sid.song, again, onEvent), sid.tune.returns));
+
+function changeSong(by) {
+  if (working || !sid) return;
+  const song = sid.song + by;
+  if (song < 1 || song > sid.tune.songs) return;
+  sid.song = song;
+  showSong();
+  playSong();
+}
+
+/** Shows the part of the page for this kind of file. */
 async function choose(source) {
-  file = await readFile(source);
+  const chosen = await readFile(source);
+  const program = /\.(prg|p00|d64|d71|d81|t64)$/i.test(chosen.name);
+  const tune = /\.sid$/i.test(chosen.name);
+  if (working && !program) return; // it may be in use
+  for (const id of ["loaded", "picture", "sid"]) $(id).hidden = true;
+  file = null;
+  try {
+    if (program) {
+      listProgram(chosen);
+    } else if (tune) {
+      const next = new kff.Sid(chosen.data);
+      sid?.tune.free();
+      sid = { tune: next, song: next.first };
+      const [title, author, released] = next.text;
+      $("sid-title").textContent = title || chosen.name;
+      $("sid-author").textContent = [author, released].filter(Boolean).join(", ");
+      showSong();
+      $("sid").hidden = false;
+    } else {
+      file = chosen;
+      convert();
+      $("picture-name").textContent = chosen.name;
+      $("convert").hidden = !isPhoto(chosen.data);
+      $("picture").hidden = false;
+    }
+  } catch (error) {
+    file = null;
+    status(error.message, true);
+  }
+  update();
+}
+
+/** PNG or JPEG, which can become several things. */
+const isPhoto = (data) => (data[0] === 0x89 && data[1] === 0x50) || (data[0] === 0xff && data[1] === 0xd8);
+
+const NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const STORAGE = "kff-patterns";
+let shownAcid = "";
+
+function openAcid() {
+  try {
+    acid = new kff.Acid(localStorage.getItem(STORAGE) ?? undefined, (text) =>
+      localStorage.setItem(STORAGE, text));
+  } catch (error) {
+    // Saving must not destroy what is there.
+    status(`Your saved patterns cannot be used: ${error.message}`, true);
+    acid = new kff.Acid(undefined, () => {
+      throw new Error("the saved patterns in this browser are damaged");
+    });
+  }
+
+  for (let i = 0; i < 16; i++) {
+    const step = document.createElement("div");
+    const note = document.createElement("select");
+    note.append(new Option("-", ""));
+    for (let n = 12; n < 108; n++) note.append(new Option(NOTES[n % 12] + (Math.floor(n / 12) - 1), n));
+    note.ariaLabel = `Note of step ${i + 1}`;
+    const [accent, slide] = ["Accent", "Slide"].map((name) => {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.ariaLabel = box.title = `${name}, step ${i + 1}`;
+      return box;
+    });
+    step.append(i + 1, note, accent, slide);
+    step.addEventListener("change", () => {
+      const value = note.value === "" ? undefined : Number(note.value);
+      acid.setStep(i, value, accent.checked, slide.checked);
+      drawAcid();
+    });
+    $("acid-steps").append(step);
+  }
+  kff.Acid.knobs().forEach(([key, min, max], i) => {
+    const label = document.createElement("label");
+    const name = document.createElement("span");
+    name.textContent = key;
+    const range = document.createElement("input");
+    Object.assign(range, { type: "range", min, max });
+    range.addEventListener("input", () => {
+      acid.set(i, Number(range.value));
+      drawAcid();
+    });
+    label.append(name, range, document.createElement("output"));
+    $("acid-knobs").append(label);
+  });
+  drawAcid();
+}
+
+function drawAcid() {
+  const text = acid.state();
+  if (text === shownAcid) return;
+  shownAcid = text;
+  const state = JSON.parse(text);
+  const pattern = $("acid-pattern");
+  if (pattern.length !== state.names.length) {
+    pattern.replaceChildren(...state.names.map((name, i) => new Option(name, i)));
+  }
+  pattern.value = state.next ?? state.at;
+  $("acid-state").textContent =
+    state.next !== null ? "after this one" : state.changed ? "changed" : "";
+  Array.from($("acid-steps").children).slice(1).forEach((el, i) => {
+    el.hidden = i >= state.steps.length;
+    el.classList.toggle("playing", state.playing === i);
+    if (el.hidden) return;
+    const [note, accent, slide] = el.children;
+    const step = state.steps[i];
+    note.value = step[0] ?? "";
+    accent.checked = step[1];
+    slide.checked = step[2];
+  });
+  Array.from($("acid-knobs").children).forEach((label, i) => {
+    label.children[1].value = state.knobs[i];
+    label.children[2].textContent = state.values[i].toLowerCase();
+  });
+}
+
+async function startAcid() {
+  const draw = () => {
+    if ($("acid-stop").hidden) return;
+    if (JSON.parse(acid.state()).playing !== null) $("progress").hidden = true;
+    drawAcid();
+    requestAnimationFrame(draw);
+  };
+  await transfer("Bass line", () =>
+    play("acid", (again) => {
+      $("acid-stop").hidden = false;
+      draw();
+      return acid.live(serial, again, onEvent);
+    }));
+  $("acid-stop").hidden = true;
+  drawAcid();
+}
+
+function saveAcid() {
+  const { names, builtIn, at, name } = JSON.parse(acid.state());
+  const wanted = prompt("Name of the pattern, at most 16 letters and digits:", at < builtIn ? "" : name);
+  if (wanted === null) return;
+  const old = names.indexOf(wanted.trim().toUpperCase());
+  if (old >= builtIn && !confirm(`Replace ${names[old]}?`)) return;
+  try {
+    acid.save(wanted);
+    status(`Saved ${wanted.trim().toUpperCase()}`);
+  } catch (error) {
+    status(error.message, true);
+  }
+  drawAcid();
+}
+
+function listProgram(chosen) {
+  file = chosen;
   $("file-name").textContent = file.name;
-  $("loaded").hidden = false;
   const table = $("entries");
   table.replaceChildren();
   if (/\.(d64|d71|d81|t64)$/i.test(file.name)) {
-    try {
-      for (const entry of kff.listFiles(file.name, file.data)) {
-        const row = table.insertRow();
-        row.insertCell().textContent = entry.blocks;
-        row.insertCell().textContent = entry.name;
-        row.insertCell().textContent = entry.type;
-        const cell = row.insertCell();
-        if (entry.runnable) {
-          const button = document.createElement("button");
-          button.textContent = "Run";
-          button.dataset.needs = "port";
-          button.addEventListener("click", () => run(entry.name));
-          cell.append(button);
-        }
+    for (const entry of kff.listFiles(file.name, file.data)) {
+      const row = table.insertRow();
+      row.insertCell().textContent = entry.blocks;
+      row.insertCell().textContent = entry.name;
+      row.insertCell().textContent = entry.type;
+      const cell = row.insertCell();
+      if (entry.runnable) {
+        const button = document.createElement("button");
+        button.textContent = "Run";
+        button.dataset.needs = "port";
+        button.addEventListener("click", () => run(entry.name));
+        cell.append(button);
       }
-    } catch (error) {
-      file = null;
-      $("loaded").hidden = true;
-      status(error.message, true);
     }
   }
-  update();
+  $("loaded").hidden = false;
 }
 
 // ---- wiring ----
@@ -175,6 +390,7 @@ async function choose(source) {
 async function connect() {
   if (serial.port) {
     await serial.close();
+    running = null;
     status("Disconnected");
   } else {
     try {
@@ -189,7 +405,10 @@ async function connect() {
 
 function wire() {
   $("connect").addEventListener("click", connect);
-  $("reset").addEventListener("click", () => transfer("Reset", () => serial.reset()));
+  $("reset").addEventListener("click", () => transfer("Reset", async () => {
+    await serial.reset();
+    running = null;
+  }));
   $("cancel").addEventListener("click", () => serial.cancel());
 
   $("file").addEventListener("change", (e) => e.target.files[0] && choose(e.target.files[0]));
@@ -205,6 +424,19 @@ function wire() {
     if (e.dataTransfer.files[0]) choose(e.dataTransfer.files[0]);
   });
   $("run").addEventListener("click", () => run(undefined));
+  $("mode").addEventListener("change", convert);
+  $("show").addEventListener("click", () =>
+    transfer(`Show ${file.name}`, () => play("show", (again) => picture.show(serial, again, onEvent))));
+  $("sid-play").addEventListener("click", playSong);
+  $("sid-previous").addEventListener("click", () => changeSong(-1));
+  $("sid-next").addEventListener("click", () => changeSong(1));
+  $("acid-start").addEventListener("click", startAcid);
+  $("acid-stop").addEventListener("click", () => acid.stop());
+  $("acid-save").addEventListener("click", saveAcid);
+  $("acid-pattern").addEventListener("change", (e) => {
+    acid.choose(Number(e.target.value));
+    drawAcid();
+  });
 
   $("send").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -264,5 +496,7 @@ function wire() {
 
 await init();
 wire();
+openAcid();
+setInterval(showTime, 250);
 if (!("serial" in navigator)) $("unsupported").hidden = false;
 update();

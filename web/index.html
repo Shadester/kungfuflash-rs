@@ -27,10 +27,11 @@
     </p>
 
     <section>
-      <h2>Run a program</h2>
+      <h2>Run, show or play a file</h2>
       <label class="drop" id="drop">
-        <span>Drop a PRG, P00, D64, D71, D81 or T64 here, or click to choose.</span>
-        <input type="file" id="file" accept=".prg,.p00,.d64,.d71,.d81,.t64">
+        <span>Drop a program (PRG, P00), a disk or tape image (D64, D71, D81, T64), a
+          picture or a SID file here, or click to choose.</span>
+        <input type="file" id="file" accept=".prg,.p00,.d64,.d71,.d81,.t64,.sid,.png,.jpg,.jpeg,.koa,.kla,.art,.ocp,.dd,.fli,.ifl,.ifli,.fun,.gun,.nuf,.nufli">
       </label>
       <div id="loaded" hidden>
         <div class="row">
@@ -39,8 +40,53 @@
         </div>
         <table id="entries"></table>
       </div>
+      <div id="picture" hidden>
+        <div class="row">
+          <strong id="picture-name"></strong>
+          <button id="show" data-needs="port">Show on the C64</button>
+          <label id="convert">Convert to
+            <select id="mode">
+              <option value="multicolour">160x200, 4 colours per 4x8</option>
+              <option value="fli">160x200 FLI, 4 colours per 4x1</option>
+              <option value="hires">320x200, 2 colours per 8x8</option>
+            </select>
+          </label>
+        </div>
+        <canvas id="preview" width="320" height="200" role="img" aria-label="Preview"></canvas>
+        <p id="no-preview" class="hint" hidden>Only the C64 can draw a NUFLI picture, so
+          there is no preview.</p>
+      </div>
+      <div id="sid" hidden>
+        <strong id="sid-title"></strong>
+        <p id="sid-author" class="hint"></p>
+        <div class="row">
+          <button id="sid-play" data-needs="port">Play</button>
+          <button id="sid-previous" data-needs="port">Previous song</button>
+          <button id="sid-next" data-needs="port">Next song</button>
+          <span id="sid-song"></span>
+          <span id="sid-time" role="timer"></span>
+        </div>
+      </div>
       <p class="hint">The C64 has to show the cartridge launcher. After a program
-        has started, press Reset to menu before sending another.</p>
+        has started, press Reset to menu before sending another. Pictures, SID files
+        and the bass line do that themselves after one another.</p>
+    </section>
+
+    <section>
+      <h2>Acid bass line</h2>
+      <div class="row">
+        <button id="acid-start" data-needs="port">Start on the C64</button>
+        <button id="acid-stop" hidden>Stop</button>
+        <label>Pattern <select id="acid-pattern"></select></label>
+        <button id="acid-save">Save as...</button>
+        <span id="acid-state" class="hint"></span>
+      </div>
+      <div class="steps" id="acid-steps">
+        <div class="names" aria-hidden="true"><span>Step</span><span>Note</span><span>Accent</span><span>Slide</span></div>
+      </div>
+      <div class="knobs" id="acid-knobs"></div>
+      <p class="hint">Change it here or on the C64 while it plays. Your own patterns
+        stay in this browser.</p>
     </section>
 
     <section>

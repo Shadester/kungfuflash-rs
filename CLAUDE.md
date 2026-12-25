@@ -84,7 +84,8 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
 
 ## `serve`, `debug`, `sid`, `midi`, `show` and `acid`
 
-- Each is a C64 program in `c64/` and a module in `src/` with the same name. The
+- Each is a C64 program in `c64/` and a module with the same name, in `kff-core` if
+  the web version has it too (`sid`, `show`, `acid`) and else in `kff-cli/src/`. The
   protocol is at the top of the `.s` file; change both sides together.
 - `serve.s` hooks the KERNAL LOAD and SAVE vectors. The device number is byte 3 of
   the resident part, which `serve::resident()` changes. Host messages have at
@@ -92,27 +93,29 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
 - `debug.s` only stops the program and copies memory; registers are memory at
   `$CE03`. Breakpoints and steps are in `debug.rs`: a BRK is in memory only while
   the program runs, and a step is a BRK at the next instruction.
-- `sid.s` runs in the tape buffer, with a second part at `$02a7`. The tune's own
-  code runs on the C64.
+- `sid.s` runs in the tape buffer, with more parts at `$02a7` and `$0200`. The tune's
+  own code runs on the C64. The time comes from the clock in the CIA; VICE runs that
+  on 50 Hz mains, so with `-ntsc` it is slow unless you add `-power60`.
 - `midi.s` stores SID registers and screen text, and reports keys; it has no music
-  logic. `midi.rs` has the sessions, `synth.rs` turns notes into registers,
-  `editor.rs` is the C64 screen and keyboard, `sound.rs` the settings, `library.rs` the file,
+  logic. `link.rs` is its host side, `screen.rs` the C64 screen and keys. `midi.rs` has the sessions, `synth.rs` turns notes into registers,
+  `editor.rs` is the editor on the C64, `sound.rs` the settings, `library.rs` the list,
   `midifile.rs` and `inputs.rs` the sources. A setting is one line in `SETTINGS`.
-- `midi.rs` sends one batch at a time and waits for its answer, so changes merge
+- `Link::turn` sends one batch at a time and waits for its answer, so changes merge
   when the link is slow. The C64 ends the notes after a second without a byte;
   this is what stops them after Ctrl-C.
-- `show` uses `midi.prg` and `midi::Link` too. `show.rs` loads each picture out of
+- `show` uses `midi.prg` and `Link` too. `show.rs` loads each picture out of
   sight, `picture.rs` has the file formats and the conversion.
 - `fli.rs` makes a 6502 program for each FLI picture, with exact cycles per line (63
   for PAL, 65 for NTSC). Check changes with random files in VICE (`-warp` works),
   pixel by pixel. `midi.s` runs it at `$1000`; it calls `idle` at `$0810`.
 - `nufli.rs`: the file shows itself. Only its endless loop changes, to call `idle`.
-- `acid` uses `midi.prg` and `midi::Link` too. `acid.rs` has the voice and the
+- `acid` uses `midi.prg` and `Link` too. `acid.rs` has the voice and the
   sequencer, `grid.rs` the C64 screen and keyboard, `pattern.rs` the steps and knobs.
   Notes start at exact times, not in `tick()`.
 - `midir` is not used on Linux, as it needs ALSA for the build.
-- To test in VICE, build with `--asm-define ACIA` (see `usb.inc`) and connect the
-  emulated 6551 like `vice.rs` does. There is no `--vice` for these.
+- `acid`, `midi`, `show` and `sid` have `--vice` too: rebuild `midi-vice.prg` and
+  `sid-vice.prg` with the `.prg`. To test the others in VICE, build with
+  `--asm-define ACIA` (see `usb.inc`) and connect the 6551 like `vice.rs` does.
 
 ## Working on the code
 
@@ -125,14 +128,16 @@ cargo fmt --all
 ```
 
 - Protocol logic lives once, in `kff-core`, as async over the `Port` trait. The
-  CLI's futures are always ready (`port::block_on`); the browser's really wait.
+  CLI's futures are always ready (`block_on`); the browser's really wait, so hold no
+  `RefCell` borrow over an `await`. Use `web_time` there: `std::time::Instant` panics
+  in a browser. Timers are slow in a hidden tab, so `Link` runs on the C64's answers.
 - The wire format must match the C64 side: `ef3usb.tas` and `ef3usb.c` in the
   upstream repository on Codeberg (`KimJorgensen/KungFuFlash`,
   `3rd_party/ef3utils/Src`). Do not change bytes without checking there.
 - Data from disk images and from the C64 is untrusted: check bounds, and keep
   file names through `petscii::safe_file_name`.
 - Rebuild `term.prg` and `term-vice.prg` in `crates/kff-cli/c64` after editing
-  `term.s` (see README). The other `.s` files have their command at the top.
+  `term.s` (see README). The other `.s` files have their commands at the top.
 - CI runs on Linux, macOS and Windows. COM ports are not files, and Windows does
   not report the cartridge's product name (see `port.rs`).
 - Release: set the version in `Cargo.toml`, then push a `vX.Y.Z` tag.

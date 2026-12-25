@@ -3,13 +3,28 @@
 //! The protocol code is written once, as async functions over [`Port`], so the
 //! command line tool and the web page share it.
 
+pub mod acid;
 pub mod disk;
+pub mod fli;
 pub mod formats;
+pub mod grid;
 pub mod helper;
 pub mod launcher;
+pub mod library;
+pub mod link;
+pub mod nufli;
+pub mod pattern;
 pub mod petscii;
+pub mod picture;
+pub mod registers;
+pub mod screen;
+pub mod show;
+pub mod sid;
 
 use std::fmt;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -69,6 +84,14 @@ pub trait Port {
         let mut b = [0];
         self.read_exact(&mut b, timeout, what).await?;
         Ok(b[0])
+    }
+}
+
+/// Runs a future that only does blocking I/O, so it is ready at once.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => unreachable!("serial futures never wait"),
     }
 }
 

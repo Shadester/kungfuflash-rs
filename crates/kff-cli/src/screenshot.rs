@@ -1,7 +1,7 @@
 //! What the VIC-II shows, drawn from its registers and memory, as a PNG.
 //! Effects that change registers during a frame are not visible.
 
-use crate::term::PALETTE;
+use kff_core::picture::PALETTE;
 use kff_core::Result;
 
 const WIDTH: usize = 384;

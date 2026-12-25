@@ -2,10 +2,12 @@
 //! and its knobs.
 
 use crate::acid::{Sequencer, Voice};
-use crate::editor::{key, piano, Mode, Repeat, Screen, CHARACTERS, SCREEN, SPACE};
 use crate::library::Library;
 use crate::pattern::*;
-use std::time::Instant;
+use crate::screen::{key, piano, Mode, Repeat, Screen, CHARACTERS, SCREEN, SPACE};
+use crate::Result;
+use serde_json::{json, Value};
+use web_time::Instant;
 
 /// Where the steps start on the screen: each has two characters.
 const LEFT: usize = 7;
@@ -19,6 +21,8 @@ pub struct Grid {
     /// The one to play after the end of this.
     next: Option<usize>,
     sequencer: Option<Sequencer>,
+    /// The note must end.
+    stops: bool,
     /// 0 for the steps, then the knobs.
     row: usize,
     step: usize,
@@ -38,6 +42,7 @@ impl Grid {
             pattern,
             next: None,
             sequencer: Some(Sequencer::new(Instant::now())),
+            stops: false,
             row: 0,
             step: 0,
             octave: 1,
@@ -50,6 +55,9 @@ impl Grid {
 
     /// Plays what is due, and repeats a key that stays down.
     pub fn run(&mut self, voice: &mut Voice, now: Instant) {
+        if std::mem::take(&mut self.stops) {
+            voice.stop();
+        }
         while let Some(sequencer) = &mut self.sequencer {
             if !sequencer.run(&self.pattern, voice, now) {
                 break;
@@ -58,6 +66,28 @@ impl Grid {
         }
         if let Some(code) = self.repeat.due(now) {
             self.cursor(code);
+        }
+    }
+
+    pub fn play(&mut self, on: bool) {
+        self.stops = !on;
+        self.sequencer = on.then(|| Sequencer::new(Instant::now()));
+    }
+
+    /// Goes to this pattern at the end of the one that plays, or at once.
+    pub fn choose(&mut self, at: usize) {
+        if at < self.library.len() {
+            self.next = Some(at);
+        }
+        if self.sequencer.is_none() {
+            self.change();
+        }
+    }
+
+    pub fn set_step(&mut self, at: usize, step: Step) {
+        if at <= self.last() {
+            self.pattern.steps[at] = step;
+            self.step = at;
         }
     }
 
@@ -74,8 +104,10 @@ impl Grid {
         usize::from(self.pattern.knobs[LENGTH]) - 1
     }
 
-    fn set(&mut self, setting: usize, value: u8) {
-        let Setting { min, max, .. } = SETTINGS[setting];
+    pub fn set(&mut self, setting: usize, value: u8) {
+        let Some(&Setting { min, max, .. }) = SETTINGS.get(setting) else {
+            return;
+        };
         self.pattern.knobs[setting] = value.clamp(min, max);
         self.step = self.step.min(self.last());
     }
@@ -181,23 +213,41 @@ impl Grid {
         }
     }
 
-    fn save(&mut self, name: String) {
+    /// Saves the pattern, without a question.
+    pub fn store(&mut self, name: &str) -> Result<()> {
         let pattern = Pattern {
-            name: name.clone(),
+            name: name.trim().to_ascii_uppercase(),
             ..self.pattern.clone()
         };
-        match self.library.save(pattern.clone()) {
-            Ok(at) => {
-                self.at = at;
-                self.pattern = pattern;
-                self.message = format!("SAVED {name}");
-            }
-            Err(e) => {
-                eprintln!("cannot save {name:?}: {e}");
-                self.message = e.to_string();
-                self.mode = Mode::Name(name);
-            }
+        self.at = self.library.save(pattern.clone())?;
+        self.message = format!("SAVED {}", pattern.name);
+        self.pattern = pattern;
+        Ok(())
+    }
+
+    fn save(&mut self, name: String) {
+        if let Err(e) = self.store(&name) {
+            eprintln!("cannot save {name:?}: {e}");
+            self.message = e.to_string();
+            self.mode = Mode::Name(name);
         }
+    }
+
+    /// For the web page.
+    pub fn state(&self) -> Value {
+        let steps = self.pattern.steps[..=self.last()].iter();
+        json!({
+            "names": self.library.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            "builtIn": (0..self.library.len()).filter(|&i| self.library.is_built_in(i)).count(),
+            "at": self.at,
+            "next": self.next,
+            "name": self.pattern.name,
+            "changed": self.library.get(self.at) != Some(&self.pattern),
+            "playing": self.sequencer.as_ref().map(|s| s.at),
+            "steps": steps.map(|s| json!([s.note, s.accent, s.slide])).collect::<Vec<_>>(),
+            "knobs": self.pattern.knobs,
+            "values": (0..KNOBS).map(|i| self.pattern.value_name(i)).collect::<Vec<_>>(),
+        })
     }
 
     /// The whole screen, in screen codes.
@@ -273,8 +323,8 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sid::screen_codes;
-    use std::time::Duration;
+    use crate::screen::screen_codes;
+    use web_time::Duration;
 
     struct Test {
         grid: Grid,
@@ -283,11 +333,9 @@ mod tests {
     }
 
     impl Test {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("kff-{name}-{}.json", std::process::id()));
-            let _ = std::fs::remove_file(&path);
+        fn new() -> Self {
             Test {
-                grid: Grid::new(Library::open(&path).unwrap(), 0),
+                grid: Grid::new(Library::new(None, |_| Ok(())).unwrap(), 0),
                 voice: Voice::new(true),
                 now: Instant::now(),
             }
@@ -315,7 +363,7 @@ mod tests {
 
     #[test]
     fn keys_change_steps() {
-        let mut t = Test::new("steps");
+        let mut t = Test::new();
         assert!(!t.shows("CHANGED"));
         t.letters("AFZ"); // accent, slide, C1, and to step 1
         let step = t.grid.pattern.steps[0];
@@ -338,7 +386,7 @@ mod tests {
 
     #[test]
     fn knobs_and_length() {
-        let mut t = Test::new("knobs");
+        let mut t = Test::new();
         t.grid.step = 15;
         t.grid.midi([0xb2, 74, 127]);
         t.grid.midi([0x92, 71, 0]); // a note
@@ -357,7 +405,7 @@ mod tests {
 
     #[test]
     fn patterns_change_at_the_end() {
-        let mut t = Test::new("change");
+        let mut t = Test::new();
         let bar: Duration = (0..16).map(|s| t.grid.pattern.duration(s)).sum();
         t.grid.sequencer = Some(Sequencer::new(t.now));
         t.grid.run(&mut t.voice, t.now);
@@ -380,7 +428,7 @@ mod tests {
 
     #[test]
     fn saving() {
-        let mut t = Test::new("acid-saving");
+        let mut t = Test::new();
         t.letters("Z");
         t.tap(key::RETURN);
         t.letters("SQUELCH");
@@ -392,5 +440,33 @@ mod tests {
         assert!(t.shows("SAVED MINE"));
         assert!(!t.shows("CHANGED"));
         assert_eq!(t.grid.pattern.steps[0].note, Some(24));
+    }
+
+    #[test]
+    fn the_web_page() {
+        let mut t = Test::new();
+        assert_eq!(t.grid.state()["playing"], 0);
+        t.grid.play(false);
+        t.grid.choose(1);
+        t.grid.choose(100);
+        t.grid.set(LENGTH, 2);
+        t.grid.set(100, 1);
+        let step = Step {
+            note: Some(24),
+            accent: true,
+            slide: false,
+        };
+        t.grid.set_step(1, step);
+        t.grid.set_step(2, step); // past the end
+        assert!(t.grid.store("rubber").is_err());
+        t.grid.store(" mine ").unwrap();
+        let state = t.grid.state();
+        assert_eq!(state["name"], "MINE");
+        assert_eq!(
+            state["steps"],
+            json!([[28, false, false], [24, true, false]])
+        );
+        assert_eq!(state["playing"], Value::Null);
+        assert_eq!(state["changed"], false);
     }
 }
