@@ -86,10 +86,11 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
 ## `serve`, `debug`, `sid`, `midi`, `show` and `acid`
 
 - Each is a C64 program in `c64/` and a module with the same name, in `kff-core` if
-  the web version has it too (`sid`, `show`, `acid`) and else in `kff-cli/src/`. The
+  the web version has it too (`serve`, `sid`, `show`, `acid`) and else in `kff-cli/src/`. The
   protocol is at the top of the `.s` file; change both sides together.
 - `serve.s` hooks the KERNAL LOAD and SAVE vectors. The device number is byte 3 of
-  the resident part, which `serve::resident()` changes. Host messages have at
+  the resident part, which `serve::resident()` changes. `Folder` is the files: a real
+  folder in `folder.rs`, a directory handle of the browser in `web/app.js`. Host messages have at
   most 40 characters.
 - `debug.s` only stops the program and copies memory; registers are memory at
   `$CE03`. Breakpoints and steps are in `debug.rs`: a BRK is in memory only while
@@ -114,8 +115,8 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   sequencer, `grid.rs` the C64 screen and keyboard, `pattern.rs` the steps and knobs.
   Notes start at exact times, not in `tick()`.
 - `midir` is not used on Linux, as it needs ALSA for the build.
-- `acid`, `midi`, `show` and `sid` have `--vice` too: rebuild `midi-vice.prg` and
-  `sid-vice.prg` with the `.prg`. To test the others in VICE, build with
+- `acid`, `midi`, `serve`, `show` and `sid` have `--vice` too: rebuild `midi-vice.prg`,
+  `serve-vice.prg` and `sid-vice.prg` with the `.prg`. To test the others in VICE, build with
   `--asm-define ACIA` (see `usb.inc`) and connect the 6551 like `vice.rs` does.
 
 ## Working on the code

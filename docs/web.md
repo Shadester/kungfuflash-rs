@@ -8,7 +8,9 @@ Choose a program, a disk or tape image, a [picture](pictures.md) or a
 [SID file](music.md#sid-files), and the page shows what it can do with it. Pictures have a
 preview, except NUFLI. The [bass line](music.md#acid-bass-line) has its steps and knobs on
 the page, and the keys on the C64 work too. Your patterns stay in the browser.
-`serve`, `term`, `debug`, `test FILE` and `midi` are only in `kff`.
+A folder can be a [disk drive](disks.md#a-folder-as-a-disk-drive) of the C64, in browsers
+that can open folders.
+`term`, `debug`, `test FILE` and `midi` are only in `kff`.
 
 It uses [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API):
 Chrome, Edge or Opera on a computer. Safari does not support it. Your files stay

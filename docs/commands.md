@@ -48,12 +48,13 @@ picks the wrong one, or finds several, give `--port COM3`.
 
 ## Without a cartridge
 
-`acid`, `midi`, `show`, `sid` and `term` also run in the
+`acid`, `midi`, `serve`, `show`, `sid` and `term` also run in the
 [VICE](https://vice-emu.sourceforge.io) emulator:
 
 ```sh
 kff acid --vice
 kff sid tune.sid --vice
+kff serve ~/c64 --vice
 kff show photo.jpg --vice=/path/to/x64sc     # if it is not in your PATH
 ```
 

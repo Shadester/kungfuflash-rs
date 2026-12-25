@@ -72,6 +72,24 @@
         and the bass line do that themselves after one another.</p>
     </section>
 
+    <details id="serve">
+      <summary>Folder as a disk drive</summary>
+      <div class="row">
+        <button id="serve-start" data-needs="port">Choose a folder and start</button>
+        <button id="serve-stop" hidden>Stop</button>
+        <label>Device
+          <select id="serve-device">
+            <option>8</option><option>9</option><option>10</option><option>11</option>
+          </select>
+        </label>
+      </div>
+      <p id="serve-help">The C64 then shows BASIC. <code>LOAD"$",<span class="device">8</span></code> lists
+        the PRG and P00 files in the folder, and <code>LOAD</code> and <code>SAVE</code> use it.
+        <code>SAVE"@:NAME",<span class="device">8</span></code> replaces a file.</p>
+      <p id="serve-unsupported" class="warning" hidden>This browser cannot open folders. Use Chrome or
+        Edge. In Brave, turn on <code>brave://flags/#file-system-access-api</code>.</p>
+    </details>
+
     <details id="acid">
       <summary>Acid bass line</summary>
       <div class="row">

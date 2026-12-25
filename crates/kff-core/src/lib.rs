@@ -18,6 +18,7 @@ pub mod petscii;
 pub mod picture;
 pub mod registers;
 pub mod screen;
+pub mod serve;
 pub mod show;
 pub mod sid;
 

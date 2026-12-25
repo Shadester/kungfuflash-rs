@@ -5,13 +5,13 @@
 
 mod debug;
 mod editor;
+mod folder;
 mod font;
 mod inputs;
 mod midi;
 mod midifile;
 mod port;
 mod screenshot;
-mod serve;
 mod show;
 mod sound;
 mod synth;
@@ -23,8 +23,8 @@ use clap::{Args, Parser, Subcommand};
 use kff_core::helper::{self, ReadFormat, WriteOptions};
 use kff_core::library::{Item, Library};
 use kff_core::{
-    acid, block_on, formats, grid, launcher, library, link, petscii, sid, Error, Event, Port,
-    Result,
+    acid, block_on, formats, grid, launcher, library, link, petscii, serve, sid, Error, Event,
+    Port, Result,
 };
 use port::Serial;
 use serde_json::{json, Value};
@@ -134,8 +134,10 @@ enum Command {
         #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(8..=30))]
         device: u8,
         /// The C64 side is already running, for example after a disconnect
-        #[arg(long, conflicts_with = "device")]
+        #[arg(long, conflicts_with_all = ["device", "path"])]
         no_load: bool,
+        #[command(flatten)]
+        vice: ViceOption,
     },
     /// Debug a program: memory, registers, breakpoints, screenshots.
     /// Commands come from stdin; `h` lists them
@@ -829,25 +831,19 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             dir,
             device,
             no_load,
+            vice,
         } => {
-            fs::read_dir(dir)
-                .map_err(|e| Error::Io(format!("cannot read {}: {e}", dir.display())))?;
-            let mut port = open()?;
-            if !no_load {
-                let resident = serve::resident(*device);
-                let program = formats::load_program("serve.prg", &resident, None)?;
-                block_on(launcher::send_prg(
-                    &mut port,
-                    &program,
-                    timeout,
-                    &mut report,
-                ))?;
-            }
+            let folder = folder::Dir::open(dir)?;
+            let resident = serve::resident(serve::RESIDENT, *device);
+            let for_vice = serve::resident(vice::SERVE, *device);
+            let mut port = start(cli, vice, (&resident, &for_vice), *no_load)?;
             eprintln!("serving {}; Ctrl-C ends this", dir.display());
             if !no_load {
                 eprintln!("on the C64: LOAD\"$\",{device} or LOAD\"NAME\",{device}");
             }
-            serve::run(&mut port, dir)?;
+            let mut say = |text: String| eprintln!("{text}");
+            let result = block_on(serve::run(&mut port, &folder, || true, &mut say));
+            port.end(result)?;
             json!({})
         }
         Command::Debug {

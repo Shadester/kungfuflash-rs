@@ -26,6 +26,9 @@ shows its PRG and P00 files. `--device 9` leaves device 8 to a real drive.
   with their own fast loader do not see the folder.
 - It uses `$CD00-$CFFF`. `SYS 52480` turns it on again after RUN/STOP+RESTORE.
 - After you restart `kff`, use `kff serve --no-load` to keep the C64 as it is.
+- `kff serve ~/c64 --vice` does the same [in an emulator](commands.md#without-a-cartridge).
+- The [web page](web.md) can do it too, in Chrome and Edge. Brave needs
+  `brave://flags/#file-system-access-api`.
 
 ## Floppies, tapes and files
 

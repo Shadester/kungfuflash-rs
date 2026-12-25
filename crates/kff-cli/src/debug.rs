@@ -2,9 +2,9 @@
 //! `c64/debug.s`; everything beyond memory access happens here.
 
 use crate::screenshot::{Picture, ALL_RAM};
-use crate::serve::overlaps;
 use kff_core::block_on;
 use kff_core::formats::Program;
+use kff_core::serve::overlaps;
 use kff_core::{petscii, Error, Port, Result};
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};

@@ -10,6 +10,7 @@
 ; After a save is accepted: the C64 sends the data, the host replies once more.
 ;
 ;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ serve.s -o serve.prg && rm serve.o
+;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ --asm-define ACIA serve.s -o serve-vice.prg && rm serve.o
 
 .include "usb.inc"
 

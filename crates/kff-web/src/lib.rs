@@ -7,6 +7,7 @@ use kff_core::helper::{self, ReadFormat, WriteOptions};
 use kff_core::library::Library;
 use kff_core::link::{self, Link};
 use kff_core::pattern::{Step, SETTINGS};
+use kff_core::serve::{self, Folder};
 use kff_core::show::{self, Image, Mode};
 use kff_core::sid::{self, Tune};
 use kff_core::{acid, formats, launcher, petscii, Error, Event, Port, Result};
@@ -33,6 +34,51 @@ extern "C" {
         data: Uint8Array,
         timeout_ms: f64,
     ) -> std::result::Result<JsValue, JsValue>;
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// A folder that the user has chosen.
+    pub type JsFolder;
+
+    #[wasm_bindgen(method, getter)]
+    fn name(this: &JsFolder) -> String;
+
+    /// Resolves with a list of names and sizes, one after the other.
+    #[wasm_bindgen(method, catch)]
+    async fn list(this: &JsFolder) -> std::result::Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    async fn read(this: &JsFolder, name: &str) -> std::result::Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    async fn write(
+        this: &JsFolder,
+        name: &str,
+        data: Uint8Array,
+    ) -> std::result::Result<JsValue, JsValue>;
+}
+
+impl Folder for JsFolder {
+    fn title(&self) -> String {
+        self.name()
+    }
+
+    async fn list(&self) -> Result<Vec<(String, u64)>> {
+        let list = Array::from(&JsFolder::list(self).await.map_err(js_error)?).to_vec();
+        let file = |f: &[JsValue; 2]| Some((f[0].as_string()?, f[1].as_f64()? as u64));
+        Ok(list.as_chunks::<2>().0.iter().filter_map(file).collect())
+    }
+
+    async fn read(&self, name: &str) -> Result<Vec<u8>> {
+        let data = JsFolder::read(self, name).await.map_err(js_error)?;
+        Ok(Uint8Array::from(data).to_vec())
+    }
+
+    async fn write(&self, name: &str, data: &[u8]) -> Result<()> {
+        let done = JsFolder::write(self, name, Uint8Array::from(data)).await;
+        done.map(|_| ()).map_err(js_error)
+    }
 }
 
 fn millis(timeout: Option<Duration>) -> f64 {
@@ -240,6 +286,28 @@ impl Sid {
         };
         work.await.map_err(fail)
     }
+}
+
+/// Makes a folder a disk drive of the C64 until `goes_on()` is false.
+#[wasm_bindgen(js_name = serve)]
+pub async fn serve_folder(
+    port: JsPort,
+    folder: JsFolder,
+    device: u8,
+    running: bool,
+    goes_on: Function,
+    on_event: Function,
+) -> JsResult<()> {
+    let mut port = WebPort(port);
+    let work = async {
+        let resident = serve::resident(serve::RESIDENT, device);
+        start(&mut port, &resident, running, on_event.clone()).await?;
+        let goes_on = || goes_on.call0(&JsValue::NULL).is_ok_and(|v| v.is_truthy());
+        let mut report = reporter(on_event);
+        let mut say = |text: String| report(Event::File(&text));
+        serve::run(&mut port, &folder, goes_on, &mut say).await
+    };
+    work.await.map_err(fail)
 }
 
 /// The bass line. It can change while `live` runs.

@@ -362,6 +362,53 @@ function saveAcid() {
   drawAcid();
 }
 
+/** The folder for `kff.serve`, from a directory handle of the browser. */
+const folder = (handle) => ({
+  name: handle.name,
+  async list() {
+    const files = [];
+    for await (const [name, file] of handle.entries()) {
+      if (file.kind === "file" && /\.(prg|p\d\d)$/i.test(name)) files.push(file);
+    }
+    const sizes = files.map(async (f) => [f.name, (await f.getFile()).size]);
+    return (await Promise.all(sizes)).flat();
+  },
+  async read(name) {
+    const file = await (await handle.getFileHandle(name)).getFile();
+    return new Uint8Array(await file.arrayBuffer());
+  },
+  async write(name, data) {
+    const file = await handle.getFileHandle(name, { create: true });
+    const out = await file.createWritable();
+    await out.write(data);
+    await out.close(); // only this changes the file
+  },
+});
+
+async function startServe() {
+  let handle;
+  try {
+    handle = await showDirectoryPicker({ mode: "readwrite" });
+  } catch (error) {
+    if (error.name !== "AbortError") status(error.message, true);
+    return;
+  }
+  const stop = $("serve-stop");
+  const device = Number($("serve-device").value);
+  $("serve-device").disabled = true;
+  await transfer(`Disk drive ${device}`, () =>
+    play(`serve ${device}`, async (again) => {
+      stop.hidden = false;
+      const goesOn = () => {
+        $("progress").hidden = true;
+        return !stop.hidden;
+      };
+      await kff.serve(serial, folder(handle), device, again, goesOn, onEvent);
+    }));
+  stop.hidden = true;
+  $("serve-device").disabled = false;
+}
+
 function listProgram(chosen) {
   file = chosen;
   $("file-name").textContent = file.name;
@@ -431,6 +478,14 @@ function wire() {
   $("sid-play").addEventListener("click", playSong);
   $("sid-previous").addEventListener("click", () => changeSong(-1));
   $("sid-next").addEventListener("click", () => changeSong(1));
+  $("serve-start").addEventListener("click", startServe);
+  $("serve-stop").addEventListener("click", () => ($("serve-stop").hidden = true));
+  $("serve-device").addEventListener("change", (e) => {
+    for (const el of document.querySelectorAll(".device")) el.textContent = e.target.value;
+  });
+  const folders = "showDirectoryPicker" in window;
+  $("serve-start").hidden = !folders;
+  $("serve-unsupported").hidden = folders;
   $("acid-start").addEventListener("click", startAcid);
   $("acid-stop").addEventListener("click", () => acid.stop());
   $("acid-save").addEventListener("click", saveAcid);
