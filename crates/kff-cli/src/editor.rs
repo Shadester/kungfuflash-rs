@@ -1,6 +1,7 @@
 //! The screen and keyboard of the C64 for `kff midi`: a piano and an editor
 //! for the sound.
 
+use crate::library::{Item, Library, NAME_LENGTH};
 use crate::sid::screen_codes;
 use crate::sound::*;
 use crate::synth::Synth;
@@ -10,7 +11,7 @@ pub const SCREEN: usize = 1000;
 const WIDTH: usize = 40;
 
 /// Keys as `c64/midi.s` numbers them.
-mod key {
+pub mod key {
     pub const DELETE: u8 = 0;
     pub const RETURN: u8 = 1;
     pub const RIGHT: u8 = 2;
@@ -29,13 +30,14 @@ pub const N: u8 = 39;
 pub const P: u8 = 41;
 
 /// What the keys print; _ for the others.
-const CHARACTERS: &[u8; 64] = b"________3WA4ZSE_5RD6CFTX7YG8BHUV9IJ0MKON+PL-.:@,_*;__=_/1__2 _Q_";
+pub const CHARACTERS: &[u8; 64] =
+    b"________3WA4ZSE_5RD6CFTX7YG8BHUV9IJ0MKON+PL-.:@,_*;__=_/1__2 _Q_";
 
 /// Piano keys from C: the lower rows, then an octave higher the upper ones.
 const LOWER: &[u8] = b"ZSXDCVGBHNJM,L.:/";
 const UPPER: &[u8] = b"Q2W3ER5T6Y7UI9O0P@-*";
 
-fn piano(code: u8) -> Option<u8> {
+pub fn piano(code: u8) -> Option<u8> {
     let c = CHARACTERS[usize::from(code)];
     let at = |row: &[u8]| row.iter().position(|&k| k == c);
     at(LOWER)
@@ -46,7 +48,7 @@ fn piano(code: u8) -> Option<u8> {
 const REPEAT_AFTER: Duration = Duration::from_millis(400);
 const REPEAT_EVERY: Duration = Duration::from_millis(50);
 
-enum Mode {
+pub enum Mode {
     Play,
     /// Typing a name to save under.
     Name(String),
@@ -54,8 +56,79 @@ enum Mode {
     Replace(String),
 }
 
+impl Mode {
+    /// Asks for a name, starting with that of the user's own item.
+    pub fn ask<T: Item>(library: &Library<T>, at: usize) -> Self {
+        let own = library.get(at).filter(|_| !library.is_built_in(at));
+        Mode::Name(own.map(|item| item.name().to_string()).unwrap_or_default())
+    }
+
+    /// A key for the questions. Returns the name when it is time to save.
+    pub fn press<T: Item>(&mut self, code: u8, library: &Library<T>) -> Option<String> {
+        let c = CHARACTERS[usize::from(code)];
+        match std::mem::replace(self, Mode::Play) {
+            Mode::Play => {}
+            Mode::Replace(name) if c == b'Y' => return Some(name),
+            Mode::Replace(name) if c == b'N' => *self = Mode::Name(name),
+            Mode::Replace(name) => *self = Mode::Replace(name),
+            Mode::Name(name) if code == key::RETURN => {
+                let name = name.trim().to_string();
+                match library.find(&name) {
+                    Some(at) if !library.is_built_in(at) => *self = Mode::Replace(name),
+                    _ => return Some(name),
+                }
+            }
+            Mode::Name(mut name) => {
+                if code == key::DELETE {
+                    name.pop();
+                } else if c != b'_' && name.len() < NAME_LENGTH {
+                    name.push(c.into());
+                }
+                *self = Mode::Name(name);
+            }
+        }
+        None
+    }
+
+    /// Shows the question, or the help if there is none.
+    pub fn draw(&self, screen: &mut Screen, help: [&str; 3]) {
+        match self {
+            Mode::Play => (21..)
+                .zip(help)
+                .for_each(|(row, text)| screen.line(row, text)),
+            Mode::Name(name) => {
+                let text = format!("SAVE AS: {name}");
+                screen.line(21, &text);
+                screen.0[21 * WIDTH + text.len()] = b' ' | 0x80; // a cursor
+                screen.line(22, "RETURN: SAVE         RUN/STOP: CANCEL");
+            }
+            Mode::Replace(name) => screen.line(21, &format!("REPLACE {name}? Y/N")),
+        }
+    }
+}
+
+/// A key that repeats while it is down, and when it works again.
+#[derive(Default)]
+pub struct Repeat(Option<(u8, Instant)>);
+
+impl Repeat {
+    pub fn press(&mut self, code: u8, now: Instant) {
+        self.0 = Some((code, now + REPEAT_AFTER));
+    }
+
+    pub fn release(&mut self, code: u8) {
+        self.0 = self.0.filter(|r| r.0 != code);
+    }
+
+    pub fn due(&mut self, now: Instant) -> Option<u8> {
+        let (code, _) = self.0.filter(|r| r.1 <= now)?;
+        self.0 = Some((code, now + REPEAT_EVERY));
+        Some(code)
+    }
+}
+
 pub struct Editor {
-    library: Library,
+    library: Library<Sound>,
     /// The sound in the library that `sound` started from.
     at: usize,
     sound: Sound,
@@ -66,12 +139,11 @@ pub struct Editor {
     shift: [bool; 2],
     /// Notes of the keys that are down.
     notes: Vec<(u8, u8)>,
-    /// A cursor key that is down, and when it works again.
-    repeat: Option<(u8, Instant)>,
+    repeat: Repeat,
 }
 
 impl Editor {
-    pub fn new(library: Library, at: usize) -> Self {
+    pub fn new(library: Library<Sound>, at: usize) -> Self {
         let sound = library.get(at).expect("a sound of the library").clone();
         Editor {
             library,
@@ -83,7 +155,7 @@ impl Editor {
             message: String::new(),
             shift: [false; 2],
             notes: Vec::new(),
-            repeat: None,
+            repeat: Repeat::default(),
         }
     }
 
@@ -128,7 +200,7 @@ impl Editor {
             key::RIGHT_SHIFT => self.shift[1] = down,
             _ if down => self.press(code, synth, now),
             _ => {
-                self.repeat = self.repeat.filter(|r| r.0 != code);
+                self.repeat.release(code);
                 if let Some(i) = self.notes.iter().position(|n| n.0 == code) {
                     let (_, note) = self.notes.remove(i);
                     synth.note_off(0, note);
@@ -144,14 +216,10 @@ impl Editor {
             synth.silence();
             return;
         }
-        match std::mem::replace(&mut self.mode, Mode::Play) {
-            Mode::Play => self.play(code, synth, now),
-            Mode::Name(name) => self.type_name(name, code),
-            Mode::Replace(name) => match CHARACTERS[usize::from(code)] {
-                b'Y' => self.save(name),
-                b'N' => self.mode = Mode::Name(name),
-                _ => self.mode = Mode::Replace(name),
-            },
+        if matches!(self.mode, Mode::Play) {
+            self.play(code, synth, now);
+        } else if let Some(name) = self.mode.press(code, &self.library) {
+            self.save(name);
         }
     }
 
@@ -159,21 +227,14 @@ impl Editor {
         let count = self.library.len();
         match code {
             key::RIGHT | key::DOWN => {
-                self.repeat = Some((code, now + REPEAT_AFTER));
+                self.repeat.press(code, now);
                 self.cursor(code, synth);
             }
             key::F1 => self.octave = self.octave.saturating_sub(1),
             key::F3 => self.octave = (self.octave + 1).min(7),
             key::F5 => self.select((self.at + count - 1) % count, synth),
             key::F7 => self.select((self.at + 1) % count, synth),
-            key::RETURN => {
-                let name = if self.library.is_built_in(self.at) {
-                    String::new()
-                } else {
-                    self.sound.name.clone()
-                };
-                self.mode = Mode::Name(name);
-            }
+            key::RETURN => self.mode = Mode::ask(&self.library, self.at),
             _ => {
                 if let Some(offset) = piano(code) {
                     let note = 12 * (self.octave + 1) + offset;
@@ -204,29 +265,9 @@ impl Editor {
 
     /// Repeats a cursor key that stays down.
     pub fn wait(&mut self, synth: &mut Synth, now: Instant) {
-        if let Some((code, _)) = self.repeat.filter(|r| r.1 <= now) {
-            self.repeat = Some((code, now + REPEAT_EVERY));
+        if let Some(code) = self.repeat.due(now) {
             self.cursor(code, synth);
         }
-    }
-
-    fn type_name(&mut self, mut name: String, code: u8) {
-        match (code, CHARACTERS[usize::from(code)]) {
-            (key::DELETE, _) => {
-                name.pop();
-            }
-            (key::RETURN, _) => {
-                let name = name.trim().to_string();
-                return match self.library.find(&name) {
-                    Some(at) if !self.library.is_built_in(at) => self.mode = Mode::Replace(name),
-                    _ => self.save(name),
-                };
-            }
-            (_, b'_') => {}
-            (_, c) if name.len() < NAME_LENGTH => name.push(c.into()),
-            _ => {}
-        }
-        self.mode = Mode::Name(name);
     }
 
     fn save(&mut self, name: String) {
@@ -276,19 +317,14 @@ impl Editor {
                 line[..20].iter_mut().for_each(|c| *c |= 0x80);
             }
         }
-        match &self.mode {
-            Mode::Play => {
-                let octave = format!("CURSOR KEYS: CHANGE  F1 F3: OCTAVE {}", self.octave);
-                screen.line(21, &octave);
-                screen.line(22, "F5 F7: SOUND         RETURN: SAVE");
-                screen.line(23, "LETTERS: PLAY        RUN/STOP: SILENCE");
-            }
-            Mode::Name(name) => {
-                screen.line(21, &format!("SAVE AS: {name}_"));
-                screen.line(22, "RETURN: SAVE         RUN/STOP: CANCEL");
-            }
-            Mode::Replace(name) => screen.line(21, &format!("REPLACE {name}? Y/N")),
-        }
+        self.mode.draw(
+            &mut screen,
+            [
+                &format!("CURSOR KEYS: CHANGE  F1 F3: OCTAVE {}", self.octave),
+                "F5 F7: SOUND         RETURN: SAVE",
+                "LETTERS: PLAY        RUN/STOP: SILENCE",
+            ],
+        );
         screen.line(24, &self.message);
         screen.0
     }

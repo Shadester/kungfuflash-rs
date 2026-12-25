@@ -14,7 +14,7 @@ kff run prog.prg --monitor --petscii --duration 10
 - Always give `monitor`, `run --monitor` and `run --watch` a `--duration`, or they never end.
 - `kff test prog.prg` resets, runs a test and exits 1 if it fails (`examples/test.s`).
 - `kff debug prog.prg` takes commands on stdin; `shot FILE.png` shows you the screen.
-- `serve`, `midi` without files and `show` with several files never end.
+- `serve`, `acid`, `midi` without files and `show` with several files never end.
 - `--json` puts `{"ok":…}` on stdout. Messages and progress go to stderr.
 - A launcher timeout means the C64 is not showing the launcher: `kff reset`.
 - `write-disk --yes` and `format --yes` destroy a real floppy. Ask the user first.
@@ -82,7 +82,7 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   with `--asm-define ACIA`. The emulated chip drops bytes at high rates, which
   is why that build uses 4800 baud.
 
-## `serve`, `debug`, `sid`, `midi` and `show`
+## `serve`, `debug`, `sid`, `midi`, `show` and `acid`
 
 - Each is a C64 program in `c64/` and a module in `src/` with the same name. The
   protocol is at the top of the `.s` file; change both sides together.
@@ -96,7 +96,7 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   code runs on the C64.
 - `midi.s` stores SID registers and screen text, and reports keys; it has no music
   logic. `midi.rs` has the sessions, `synth.rs` turns notes into registers,
-  `editor.rs` is the C64 screen and keyboard, `sound.rs` the settings and the file,
+  `editor.rs` is the C64 screen and keyboard, `sound.rs` the settings, `library.rs` the file,
   `midifile.rs` and `inputs.rs` the sources. A setting is one line in `SETTINGS`.
 - `midi.rs` sends one batch at a time and waits for its answer, so changes merge
   when the link is slow. The C64 ends the notes after a second without a byte;
@@ -107,6 +107,9 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   for PAL, 65 for NTSC). Check changes with random files in VICE (`-warp` works),
   pixel by pixel. `midi.s` runs it at `$1000`; it calls `idle` at `$0810`.
 - `nufli.rs`: the file shows itself. Only its endless loop changes, to call `idle`.
+- `acid` uses `midi.prg` and `midi::Link` too. `acid.rs` has the voice and the
+  sequencer, `grid.rs` the C64 screen and keyboard, `pattern.rs` the steps and knobs.
+  Notes start at exact times, not in `tick()`.
 - `midir` is not used on Linux, as it needs ALSA for the build.
 - To test in VICE, build with `--asm-define ACIA` (see `usb.inc`) and connect the
   emulated 6551 like `vice.rs` does. There is no `--vice` for these.

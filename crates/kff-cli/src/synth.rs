@@ -8,6 +8,35 @@ pub const TICKS: u32 = 50;
 const GATE: u8 = 1;
 pub const DRUMS: usize = 9;
 
+/// The SID frequency for a pitch in semitones, as MIDI counts them.
+pub fn tone(pitch: f32, pal: bool) -> u16 {
+    let clock = if pal { 985_248.0 } else { 1_022_727.0 };
+    let hertz = 440.0 * ((pitch - 69.0) / 12.0).exp2();
+    // Saturates for the highest notes.
+    (hertz * 16_777_216.0 / clock).round() as u16
+}
+
+/// Finds the registers that differ from what the C64 has.
+#[derive(Default)]
+pub struct Changes([Option<u8>; REGISTERS]);
+
+impl Changes {
+    pub fn write(&mut self, register: usize, value: u8, out: &mut Vec<(u8, u8)>) {
+        if self.0[register] != Some(value) {
+            self.0[register] = Some(value);
+            out.push((register as u8, value));
+        }
+    }
+
+    /// Ends the old note, so that a new one can start with the next `write`.
+    pub fn restart(&mut self, control: usize, value: u8, out: &mut Vec<(u8, u8)>) {
+        if self.0[control].is_some_and(|c| c & GATE != 0) {
+            out.push((control as u8, value & !GATE));
+            self.0[control] = None;
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Part {
     sound: Sound,
@@ -39,7 +68,7 @@ struct Voice {
 }
 
 pub struct Synth {
-    clock: f32,
+    pal: bool,
     parts: Vec<Part>,
     voices: [Voice; 3],
     /// Keys that are down, for one-note sounds.
@@ -53,7 +82,7 @@ pub struct Synth {
     pub filter_part: usize,
     /// Keep the highest and lowest notes, for files.
     pub keep_outer: bool,
-    sent: [Option<u8>; REGISTERS],
+    sent: Changes,
 }
 
 impl Synth {
@@ -66,7 +95,7 @@ impl Synth {
             importance: 1,
         };
         Synth {
-            clock: if pal { 985_248.0 } else { 1_022_727.0 },
+            pal,
             parts: vec![part; 16],
             voices: Default::default(),
             keys: Vec::new(),
@@ -76,7 +105,7 @@ impl Synth {
             volume: 15,
             filter_part: 0,
             keep_outer: false,
-            sent: [None; REGISTERS],
+            sent: Changes::default(),
         }
     }
 
@@ -270,9 +299,7 @@ impl Synth {
                 pitch += 7.0;
             }
         }
-        let hertz = 440.0 * ((pitch - 69.0) / 12.0).exp2();
-        // Saturates for the highest notes.
-        (hertz * 16_777_216.0 / self.clock).round() as u16
+        tone(pitch, self.pal)
     }
 
     fn width(&self, v: usize) -> u16 {
@@ -331,31 +358,20 @@ impl Synth {
         for v in 0..3 {
             let control = 7 * v + 4;
             if self.voices[v].starts {
-                // Ends the old note, so that the new one starts from there.
-                if self.sent[control].is_some_and(|c| c & GATE != 0) {
-                    out.push((control as u8, registers[control] & !GATE));
-                    self.sent[control] = None;
-                }
+                self.sent.restart(control, registers[control], &mut out);
                 self.voices[v].starts = false;
             }
             for r in [5, 6, 2, 3, 0, 1, 4].map(|r| 7 * v + r) {
-                self.write(r, registers[r], &mut out);
+                self.sent.write(r, registers[r], &mut out);
             }
             if std::mem::take(&mut self.voices[v].ends) {
                 self.voices[v].gate = false; // with the next changes
             }
         }
         for (r, &value) in registers.iter().enumerate().skip(21) {
-            self.write(r, value, &mut out);
+            self.sent.write(r, value, &mut out);
         }
         out
-    }
-
-    fn write(&mut self, register: usize, value: u8, out: &mut Vec<(u8, u8)>) {
-        if self.sent[register] != Some(value) {
-            self.sent[register] = Some(value);
-            out.push((register as u8, value));
-        }
     }
 }
 
@@ -364,7 +380,8 @@ mod tests {
     use super::*;
 
     fn synth(sound: &str) -> Synth {
-        let library = Library::open(std::path::Path::new("/nonexistent")).unwrap();
+        let library =
+            crate::library::Library::<Sound>::open(std::path::Path::new("/nonexistent")).unwrap();
         let mut sound = library.get(library.find(sound).unwrap()).unwrap().clone();
         sound.values[VIBRATO] = 0;
         Synth::new(true, &sound)
@@ -388,7 +405,7 @@ mod tests {
         assert_eq!(s.frequency(0), 7493); // 440 Hz on PAL
         s.message(0, [0xe0, 0, 0x60]); // up by one semitone
         assert_eq!(s.frequency(0), 7938);
-        s.clock = 1_022_727.0;
+        s.pal = false;
         s.message(0, [0xe0, 0, 0x40]);
         assert_eq!(s.frequency(0), 7218);
         s.note_on(0, 127);

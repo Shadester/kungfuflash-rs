@@ -3,14 +3,18 @@
 //! Data goes to stdout, progress and messages to stderr, and nothing prompts,
 //! so scripts and agents can use every command.
 
+mod acid;
 mod debug;
 mod editor;
 mod fli;
 mod font;
+mod grid;
 mod inputs;
+mod library;
 mod midi;
 mod midifile;
 mod nufli;
+mod pattern;
 mod picture;
 mod port;
 mod screenshot;
@@ -175,9 +179,24 @@ enum Command {
         #[arg(long)]
         no_load: bool,
     },
+    /// Play an acid bass line on the C64, in the style of the TB-303, until Ctrl-C
+    Acid {
+        /// Pattern to start with [default: the first]
+        #[arg(long)]
+        pattern: Option<String>,
+        /// File with your own patterns
+        #[arg(long, default_value = "kff-patterns.json")]
+        patterns: PathBuf,
+        /// Use the knobs of only the MIDI inputs with this in their name
+        /// [default: all]
+        #[arg(long)]
+        input: Option<String>,
+        /// The C64 side is already running
+        #[arg(long)]
+        no_load: bool,
+    },
     /// Show pictures on the C64: Koala, Art Studio, Doodle, FLI, NUFLI, PNG and
-    /// JPEG. With
-    /// several, N and P on the C64 change between them until Ctrl-C
+    /// JPEG. With several, N and P on the C64 change between them until Ctrl-C
     Show {
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -836,14 +855,10 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 }
                 return Ok(cli.json.then(|| json!({"inputs": names})));
             }
-            let library = sound::Library::open(sounds)?;
+            let library = library::Library::open(sounds)?;
             let chosen = sound
                 .as_ref()
-                .map(|name| {
-                    library
-                        .find(name)
-                        .ok_or_else(|| Error::Format(format!("no sound named {name:?}")))
-                })
+                .map(|name| library.choose(Some(name)))
                 .transpose()?;
             let songs = files
                 .iter()
@@ -882,6 +897,31 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 midi::files(&mut port, &songs, sound, timeout)?;
             }
             json!({"files": files.len()})
+        }
+        Command::Acid {
+            pattern,
+            patterns,
+            input,
+            no_load,
+        } => {
+            let library = library::Library::open(patterns)?;
+            let first = library.choose(pattern.as_deref())?;
+            let (events, input_events) = mpsc::channel();
+            let (_inputs, _) = inputs::open(input.as_deref(), &events)?;
+            let mut port = open()?;
+            if !no_load {
+                let program = formats::load_program("acid.prg", midi::PROGRAM, None)?;
+                block_on(launcher::send_prg(
+                    &mut port,
+                    &program,
+                    timeout,
+                    &mut report,
+                ))?;
+            }
+            eprintln!("change the pattern on the C64; Ctrl-C ends this");
+            let grid = grid::Grid::new(library, first);
+            acid::live(&mut port, grid, &input_events, timeout)?;
+            return Ok(None);
         }
         Command::Show {
             files,

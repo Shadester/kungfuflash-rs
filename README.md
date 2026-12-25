@@ -9,6 +9,7 @@ for the Commodore 64, written in Rust:
   - use a folder as a [disk drive](#a-folder-as-a-disk-drive) of the C64,
   - play [SID files](#sid-files) on the C64,
   - show [pictures](#pictures) on the C64,
+  - play an [acid bass line](#acid-bass-line) in the style of the TB-303,
   - make the C64 a [synthesizer](#synthesizer) for MIDI keyboards, music programs
     and MIDI files,
   - use the C64 as a [terminal](#terminal-on-the-c64),
@@ -84,6 +85,7 @@ off while a CRT or a mounted disk image runs.
 | `test FILE` | Run a [test program](#tests-on-the-c64) and report its result |
 | `sid FILE...` | Play [SID files](#sid-files) |
 | `show FILE...` | Show [pictures](#pictures) |
+| `acid` | Play an [acid bass line](#acid-bass-line) |
 | `midi [FILE...]` | Use the C64 as a [synthesizer](#synthesizer), or play MIDI files |
 | `send-raw`, `recv-raw` | Raw bytes to and from the C64 |
 
@@ -251,6 +253,44 @@ lowest part go first, then the other parts and last the drums. Files with few
 parts sound best. Each part gets the built-in sound closest to its instrument,
 or the one of `--sound NAME`. On the C64, SPACE pauses, and N and P change the
 file.
+
+## Acid bass line
+
+```sh
+kff acid
+kff acid --pattern "NIGHT BUS"
+```
+
+`kff acid` plays a bass line of 16 steps in the style of the TB-303, on one voice
+of the SID and its filter. You change it on the C64 while it plays. Ctrl-C ends it.
+
+![The steps and knobs of a bass line on the C64](docs/acid.png)
+
+*Screenshot from the VICE emulator.*
+
+| C64 key | What it does |
+|---|---|
+| Cursor up, down | Choose the steps or a knob |
+| Cursor left, right | Go to another step, or turn the knob |
+| `Z` to `/`, `Q` to `*` | Set the note of the step, as on a piano, and go to the next one |
+| F1, F3 | Octave down, up for the next notes |
+| `A` | Accent: louder, brighter and shorter |
+| `F` | Slide: hold the note and glide to the next one |
+| DEL | Rest |
+| SPACE | Stop, play |
+| F5, F7 | Previous, next pattern, from the end of this one |
+| RETURN | Save the pattern under a new name |
+
+MIDI controllers 74, 71, 16, 75 and 17 turn cutoff, resonance, envelope, decay and
+accent. `--input NAME` uses only the inputs with that in their name.
+
+Your patterns are in `kff-patterns.json` in the current folder, or in `--patterns
+FILE`. The built-in ones never change. In the file, `steps` is a text such as
+`A1 A1! A2~ -`: a note with its octave, `!` for an accent, `~` for a slide, and `-`
+for a rest.
+
+The SID filter is not that of a TB-303, and it differs between the 6581 and the
+8580, so the same pattern sounds different on another C64.
 
 ## Terminal on the C64
 

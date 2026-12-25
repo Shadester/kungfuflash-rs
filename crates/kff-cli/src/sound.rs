@@ -1,9 +1,7 @@
-//! Sounds for `kff midi`: a value for each of `SETTINGS`, and the file that
-//! keeps the user's own.
+//! Sounds for `kff midi`: a value for each of `SETTINGS`.
 
-use kff_core::{Error, Result};
+use crate::library::{check_name, Item};
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
 
 pub struct Setting {
     /// In the file, and on the screen in upper case.
@@ -84,8 +82,6 @@ pub const SETTINGS: [Setting; 18] = [
     number("detune", 15, 4),
 ];
 
-pub const NAME_LENGTH: usize = 16;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sound {
     pub name: String,
@@ -93,7 +89,7 @@ pub struct Sound {
 }
 
 impl Sound {
-    fn new(name: &str, changes: &[(usize, u8)]) -> Self {
+    pub fn new(name: &str, changes: &[(usize, u8)]) -> Self {
         let mut values = SETTINGS.map(|s| s.default);
         for &(setting, value) in changes {
             values[setting] = value;
@@ -111,6 +107,18 @@ impl Sound {
             Some(name) => name.to_string(),
             None => value.to_string(),
         }
+    }
+}
+
+impl Item for Sound {
+    const WHAT: &str = "sound";
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn built_in() -> Vec<Self> {
+        built_in()
     }
 
     fn to_json(&self) -> Value {
@@ -156,20 +164,6 @@ impl Sound {
         }
         Ok(sound)
     }
-}
-
-fn check_name(name: &str) -> std::result::Result<(), String> {
-    if name.trim().is_empty()
-        || name.len() > NAME_LENGTH
-        || !name
-            .bytes()
-            .all(|b| (b' '..=b'Z').contains(&b.to_ascii_uppercase()))
-    {
-        return Err(format!(
-            "{name:?} is not a name of 1 to {NAME_LENGTH} letters and digits"
-        ));
-    }
-    Ok(())
 }
 
 fn built_in() -> Vec<Sound> {
@@ -275,78 +269,6 @@ pub fn for_instrument(program: u8) -> Sound {
         .expect("a built-in name")
 }
 
-/// The built-in sounds, then the user's.
-pub struct Library {
-    path: PathBuf,
-    sounds: Vec<Sound>,
-    built_in: usize,
-}
-
-impl Library {
-    /// A missing file is an empty one. A damaged one is an error, so that
-    /// saving cannot destroy it.
-    pub fn open(path: &Path) -> Result<Self> {
-        let mut sounds = built_in();
-        let built_in = sounds.len();
-        if path.exists() {
-            let bad = |e: String| Error::Format(format!("{}: {e}", path.display()));
-            let json: Value =
-                serde_json::from_slice(&crate::read_file(path)?).map_err(|e| bad(e.to_string()))?;
-            for item in json
-                .as_array()
-                .ok_or_else(|| bad("not a list of sounds".into()))?
-            {
-                let sound = Sound::from_json(item).map_err(bad)?;
-                if sounds.iter().any(|s| s.name == sound.name) {
-                    return Err(bad(format!("{:?} is there twice or built in", sound.name)));
-                }
-                sounds.push(sound);
-            }
-        }
-        Ok(Library {
-            path: path.into(),
-            sounds,
-            built_in,
-        })
-    }
-
-    pub fn len(&self) -> usize {
-        self.sounds.len()
-    }
-
-    pub fn get(&self, at: usize) -> Option<&Sound> {
-        self.sounds.get(at)
-    }
-
-    pub fn find(&self, name: &str) -> Option<usize> {
-        self.sounds
-            .iter()
-            .position(|s| s.name.eq_ignore_ascii_case(name))
-    }
-
-    pub fn is_built_in(&self, at: usize) -> bool {
-        at < self.built_in
-    }
-
-    /// Stores a sound, replacing the user's one with the same name.
-    pub fn save(&mut self, sound: Sound) -> Result<usize> {
-        check_name(&sound.name).map_err(Error::Format)?;
-        let at = self.find(&sound.name).unwrap_or(self.sounds.len());
-        if self.is_built_in(at) {
-            return Err(Error::Format("built-in sounds do not change".into()));
-        }
-        let mut sounds = self.sounds.clone();
-        sounds.truncate(at);
-        sounds.push(sound);
-        sounds.extend(self.sounds.iter().skip(at + 1).cloned());
-        let json: Vec<Value> = sounds[self.built_in..].iter().map(Sound::to_json).collect();
-        let text = serde_json::to_string_pretty(&json).expect("plain JSON");
-        crate::write_file(&self.path, text.as_bytes())?;
-        self.sounds = sounds;
-        Ok(at)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,40 +279,5 @@ mod tests {
             assert_eq!(&Sound::from_json(&sound.to_json()).unwrap(), sound);
         }
         (0..=127).for_each(|program| drop(for_instrument(program)));
-    }
-
-    #[test]
-    fn file_keeps_sounds_and_mistakes_are_errors() {
-        let path = std::env::temp_dir().join(format!("kff-sounds-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let mut library = Library::open(&path).unwrap();
-        let first = library.save(Sound::new("MINE", &[(ATTACK, 3)])).unwrap();
-        library.save(Sound::new("OTHER", &[])).unwrap();
-        // Replaced in place.
-        let again = library.save(Sound::new("MINE", &[(ATTACK, 4)])).unwrap();
-        assert_eq!(first, again);
-        assert!(library.save(Sound::new("LEAD", &[])).is_err());
-        assert!(library.save(Sound::new("", &[])).is_err());
-
-        let library = Library::open(&path).unwrap();
-        assert_eq!(library.get(first).unwrap().values[ATTACK], 4);
-        assert_eq!(library.find("other"), Some(first + 1));
-
-        for bad in [
-            "{",
-            "{}",
-            "[1]",
-            r#"[{"attack": 1}]"#,
-            r#"[{"name": "A", "attack": 16}]"#,
-            r#"[{"name": "A", "attack": "saw"}]"#,
-            r#"[{"name": "A", "wave": 1}]"#,
-            r#"[{"name": "A", "volume": 1}]"#,
-            r#"[{"name": "LEAD"}]"#,
-            r#"[{"name": "THIS NAME IS TOO LONG"}]"#,
-        ] {
-            std::fs::write(&path, bad).unwrap();
-            assert!(Library::open(&path).is_err(), "{bad}");
-        }
-        std::fs::remove_file(&path).unwrap();
     }
 }

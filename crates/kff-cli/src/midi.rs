@@ -146,7 +146,11 @@ impl<'a, P: Port> Link<'a, P> {
 
     /// Sends what has changed if the C64 is ready. Returns the keys that went
     /// down or up, after at most about 2 ms.
-    fn turn(&mut self, synth: &mut Synth, screen: &[u8; SCREEN]) -> Result<Vec<(u8, bool)>> {
+    pub fn turn(
+        &mut self,
+        changes: impl FnOnce() -> Vec<(u8, u8)>,
+        screen: &[u8; SCREEN],
+    ) -> Result<Vec<(u8, bool)>> {
         let mut keys = Vec::new();
         let mut bytes = [0; 64];
         let n = block_on(self.port.read(&mut bytes, Some(Duration::from_millis(2))))?;
@@ -163,7 +167,7 @@ impl<'a, P: Port> Link<'a, P> {
             }
             return Ok(keys);
         }
-        let mut out: Vec<u8> = synth.changes().iter().flat_map(|&(r, v)| [r, v]).collect();
+        let mut out: Vec<u8> = changes().iter().flat_map(|&(r, v)| [r, v]).collect();
         // Drawing must not hold up the notes.
         self.draw(screen, if out.is_empty() { 40 } else { 8 }, &mut out);
         if !out.is_empty() || self.last.elapsed() > ALIVE {
@@ -199,9 +203,9 @@ impl<'a, P: Port> Link<'a, P> {
         let screen = Screen::new().0;
         for _ in 0..3 {
             // The first may still wait for an earlier answer.
-            self.turn(synth, &screen)?;
+            self.turn(|| synth.changes(), &screen)?;
             while self.waiting {
-                self.turn(synth, &screen)?;
+                self.turn(|| synth.changes(), &screen)?;
             }
         }
         Ok(())
@@ -240,7 +244,7 @@ pub fn live<P: Port>(
         }
         editor.wait(&mut synth, Instant::now());
         clock.run(&mut synth);
-        for (code, down) in link.turn(&mut synth, &editor.draw())? {
+        for (code, down) in link.turn(|| synth.changes(), &editor.draw())? {
             editor.key(code, down, &mut synth, Instant::now());
         }
     }
@@ -306,7 +310,7 @@ pub fn files<P: Port>(
             screen.line(5, &format!("{shown} OF {}{state}", minutes(song.length)));
             screen.line(22, "SPACE: PAUSE");
             screen.line(23, "N: NEXT FILE    P: PREVIOUS FILE");
-            for (code, down) in link.turn(&mut synth, &screen.0)? {
+            for (code, down) in link.turn(|| synth.changes(), &screen.0)? {
                 match code {
                     _ if !down => {}
                     editor::SPACE => {
@@ -328,7 +332,6 @@ pub fn files<P: Port>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound::Library;
     use std::collections::VecDeque;
 
     #[test]
@@ -474,7 +477,8 @@ mod tests {
             out: VecDeque::new(),
             gates: 0,
         };
-        let library = Library::open(std::path::Path::new("/nonexistent")).unwrap();
+        let library =
+            crate::library::Library::<Sound>::open(std::path::Path::new("/nonexistent")).unwrap();
         let songs = [("test".to_string(), song)];
         files(&mut c64, &songs, library.get(0), ms(1000)).unwrap();
         assert_eq!(c64.gates, 2);
