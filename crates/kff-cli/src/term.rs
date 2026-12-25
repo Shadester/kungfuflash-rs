@@ -6,11 +6,12 @@
 //! Address 0 is a scroll: the data is the old row to show in each row. The C64
 //! answers it before the rest of the frame is sent, as copying takes a while.
 //! Address 1 is the border: the data is its colour.
+//! Addresses 2 to 4 show and hide the help, see `help()`.
 //! C64 to host: 0 when a scroll or a frame is done, or
 //! `$80 | modifiers, PETSCII`.
 
 use crate::font::{self, Glyph};
-use crate::port::{block_on, Serial};
+use crate::port::block_on;
 use kff_core::{Error, Port, Result};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::{Read, Write};
@@ -21,6 +22,8 @@ use std::time::{Duration, Instant};
 pub const VIEWER: &[u8] = include_bytes!("../c64/term.prg");
 
 const ROWS: u16 = 25;
+/// How many lines that left the screen can be shown again.
+const SCROLLBACK: usize = 2000;
 const BITMAP: usize = 8000;
 const COLOURS: usize = 1000;
 /// Copying the rows takes the C64 about 110 000 cycles. A scroll that saves less
@@ -163,7 +166,10 @@ fn character(screen: &vt100::Screen, row: u16, col: u16, theme: Theme) -> Charac
             std::mem::swap(&mut out.fg, &mut out.bg);
         }
     }
-    if !screen.hide_cursor() && screen.cursor_position() == (row, col) {
+    // Looking back moves the cursor down with its line.
+    let (cursor_row, cursor_col) = screen.cursor_position();
+    let cursor_row = usize::from(cursor_row) + screen.scrollback();
+    if !screen.hide_cursor() && (cursor_row, cursor_col) == (usize::from(row), col) {
         out.glyph.iter_mut().for_each(|bits| *bits ^= 0xf);
     }
     out
@@ -452,6 +458,34 @@ fn key(modifiers: u8, petscii: u8, application_cursor: bool) -> Option<Vec<u8>> 
     Some(text.to_vec())
 }
 
+/// SHIFT or C= and F1.
+const HELP_KEY: u8 = 0x89;
+
+/// Shows or hides the help that is part of the viewer.
+fn help(show: bool, columns: u16, theme: Theme) -> [u8; 5] {
+    let address = match (show, columns) {
+        (false, _) => 4,
+        (true, 40) => 3,
+        (true, _) => 2,
+    };
+    [1, address, 0, theme.text << 4 | theme.background, 0]
+}
+
+/// Shows older lines with SHIFT or C= and F5, newer ones with F7. Any other key
+/// returns to the present and still goes to the program.
+fn look_back(screen: &mut vt100::Screen, petscii: u8) -> bool {
+    // One line stays, to find the place again.
+    let page = usize::from(ROWS) - 1;
+    let now = screen.scrollback();
+    let (position, used) = match petscii {
+        0x8b => (now + page, true),
+        0x8c => (now.saturating_sub(page), true),
+        _ => (0, false),
+    };
+    screen.set_scrollback(position);
+    used
+}
+
 /// Answers to the questions programs ask their terminal.
 #[derive(Default)]
 struct Replies(Vec<u8>);
@@ -487,7 +521,7 @@ fn pty_error(e: impl std::fmt::Display) -> Error {
 /// must have been started on the C64. An empty command starts the shell.
 /// With `resume` the viewer may have served an earlier session.
 pub fn run(
-    port: &mut Serial,
+    port: &mut impl Port,
     command: &[String],
     columns: u16,
     theme: Theme,
@@ -539,7 +573,8 @@ pub fn run(
         }
     });
 
-    let mut parser = vt100::Parser::new_with_callbacks(ROWS, columns, 0, Replies::default());
+    let mut parser =
+        vt100::Parser::new_with_callbacks(ROWS, columns, SCROLLBACK, Replies::default());
     let font = Font::new(columns);
     let mut shown = blank_frame(theme);
     // The viewer reports 0 once it is ready, just like after a frame.
@@ -548,6 +583,8 @@ pub fn run(
     let mut rest: Option<Vec<u8>> = None;
     let mut font_sent = false;
     let mut modifiers = None;
+    let mut helping = false;
+    let mut help_shown = false;
     let mut changed = true;
     let mut ended = false;
     let mut last_output = Instant::now();
@@ -578,7 +615,16 @@ pub fn run(
         let n = block_on(port.read(&mut buf, Some(Duration::from_millis(10))))?;
         for &byte in &buf[..n] {
             match modifiers.take() {
+                Some(_) if helping || byte == HELP_KEY => {
+                    helping = !helping;
+                }
                 Some(m) => {
+                    let before = parser.screen().scrollback();
+                    let used = look_back(parser.screen_mut(), byte);
+                    changed |= parser.screen().scrollback() != before;
+                    if used {
+                        continue;
+                    }
                     let application = parser.screen().application_cursor();
                     if let Some(bytes) = key(m, byte, application) {
                         let _ = writer.write_all(&bytes);
@@ -605,6 +651,10 @@ pub fn run(
         if !font_sent {
             font_sent = true;
             let mut records = font.records();
+            if resume {
+                // The last session may have ended with the help on the screen.
+                records.extend(&help(false, columns, theme)[..4]);
+            }
             if resume || theme != DARK {
                 records.extend([1, BORDER_ADDRESS, 0, theme.border]);
                 records.extend(clear(&font, theme));
@@ -621,7 +671,15 @@ pub fn run(
             continue;
         }
 
-        if changed {
+        // It covers the screen, so changes wait until it is gone.
+        if helping != help_shown {
+            help_shown = helping;
+            block_on(port.write_all(&help(helping, columns, theme), Some(timeout)))?;
+            waiting = Some(Instant::now());
+            continue;
+        }
+
+        if changed && !helping {
             changed = false;
             let new = render(parser.screen(), theme);
             let (rows, mut frame) = update(&font, &shown, &new);
@@ -646,6 +704,8 @@ pub fn run(
             && child.try_wait().map_err(pty_error)?.is_some()
             && (closed || last_output.elapsed() > Duration::from_millis(500))
         {
+            helping = false;
+            parser.screen_mut().set_scrollback(0);
             parser.process(b"\x1b[0m\x1b[?25l\r\n[session ended]");
             changed = true;
             ended = true;
@@ -828,6 +888,61 @@ mod tests {
         assert_eq!(k(SHIFT, 0x5b), Some(b"[".to_vec()));
         assert_eq!(key(0, 0x91, true), Some(b"\x1bOA".to_vec()));
         assert_eq!(k(0, 0x90), None);
+    }
+
+    #[test]
+    fn help_fits_and_is_in_the_viewers() {
+        let text = include_str!("../c64/help.txt");
+        assert!(text.lines().count() <= usize::from(ROWS));
+        for line in text.lines() {
+            assert!(line.len() <= 40 && line.bytes().all(|c| (b' '..=b'~').contains(&c)));
+        }
+        for viewer in [VIEWER, crate::vice::VIEWER] {
+            assert!(viewer
+                .windows(text.len())
+                .any(|part| part == text.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn looking_back_shows_older_lines() {
+        let mut parser = vt100::Parser::new(ROWS, 80, SCROLLBACK);
+        let lines: Vec<_> = (0..60).map(|i| format!("line {i}")).collect();
+        parser.process(lines.join("\r\n").as_bytes());
+        let top = |parser: &vt100::Parser| parser.screen().rows(0, 80).next().unwrap();
+        let live = render(parser.screen(), DARK);
+
+        assert!(look_back(parser.screen_mut(), 0x8b));
+        assert_eq!(top(&parser), "line 11");
+        // New output does not move the page, and the first line is the end.
+        parser.process(b"\r\nmore");
+        assert_eq!(top(&parser), "line 11");
+        look_back(parser.screen_mut(), 0x8b);
+        look_back(parser.screen_mut(), 0x8b);
+        assert_eq!(top(&parser), "line 0");
+        look_back(parser.screen_mut(), 0x8c);
+        assert_eq!(top(&parser), "line 24");
+
+        assert!(!look_back(parser.screen_mut(), b'A'));
+        assert_eq!(top(&parser), "line 36");
+        assert!(render(parser.screen(), DARK) != live);
+    }
+
+    #[test]
+    fn looking_back_moves_the_cursor_with_its_line() {
+        let cursor_cells = |back: usize| {
+            let mut parser = vt100::Parser::new(ROWS, 40, SCROLLBACK);
+            parser.process("\r\n".repeat(60).as_bytes());
+            parser.process(b"\x1b[11;1H");
+            parser.screen_mut().set_scrollback(back);
+            let frame = render(parser.screen(), DARK);
+            (0..25)
+                .filter(|row| frame[row * 320] == 0xff)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cursor_cells(0), [10]);
+        assert_eq!(cursor_cells(5), [15]);
+        assert!(cursor_cells(20).is_empty());
     }
 
     #[test]

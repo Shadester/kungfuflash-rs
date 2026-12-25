@@ -6,3 +6,4 @@
 *.d81
 *.tap
 !crates/kff-cli/c64/term.prg
+!crates/kff-cli/c64/term-vice.prg

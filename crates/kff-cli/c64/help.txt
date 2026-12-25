@@ -1,0 +1,21 @@
+C64 KEYS
+
+RUN/STOP, left arrow  Esc
+CTRL + letter         Ctrl + letter
+F1                    Tab
+F3                    Shift+Tab
+F5, F7                Page Up, Page Down
+SHIFT + RETURN        Alt+Enter
+DEL, INST             Backspace, Delete
+HOME, CLR             Home, End
+pound, up arrow       \  ^
+C= with : ; -         {  }  _
+SHIFT with -          |
+SHIFT with up arrow   ~
+SHIFT with @          `
+
+SHIFT or C= with
+F1                    this help
+F5, F7                older, newer lines
+
+Press any key to go back.

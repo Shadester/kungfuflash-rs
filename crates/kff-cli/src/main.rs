@@ -6,6 +6,7 @@
 mod font;
 mod port;
 mod term;
+mod vice;
 mod watch;
 
 use clap::{Args, Parser, Subcommand};
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use vice::Vice;
 use watch::Watch;
 
 #[derive(Parser)]
@@ -94,6 +96,11 @@ enum Command {
         /// The viewer is already running on the C64, for example from the SD card
         #[arg(long)]
         no_load: bool,
+        /// Use the VICE emulator instead of a cartridge; =PATH if its x64sc is
+        /// not found
+        #[arg(long, value_name = "PATH", num_args = 0..=1, require_equals = true,
+              default_missing_value = "x64sc", conflicts_with = "no_load")]
+        vice: Option<PathBuf>,
         /// Command and arguments, after --
         #[arg(last = true)]
         command: Vec<String>,
@@ -487,15 +494,31 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             columns,
             blue,
             no_load,
+            vice,
             command,
         } => {
+            let columns = if columns == "40" { 40 } else { 80 };
+            let theme = if *blue { term::CLASSIC } else { term::DARK };
+            eprintln!("SHIFT+F1 on the C64 shows its keys");
+            if let Some(program) = vice {
+                if cli.port.is_some() {
+                    return Err(Error::Io("--vice does not use a --port".into()));
+                }
+                let mut vice = Vice::start(program)?;
+                // The C64 has to start first, and a full screen takes 19 s.
+                let timeout = timeout.max(Duration::from_secs(60));
+                let result = term::run(&mut vice, command, columns, theme, false, timeout);
+                // Closing the window is a normal way to end.
+                if result.is_err() && !vice.closed() {
+                    result?;
+                }
+                return Ok(Some(json!({})));
+            }
             let mut port = open()?;
             if !no_load {
                 let viewer = formats::load_program("term.prg", term::VIEWER, None)?;
                 block_on(launcher::send_prg(&mut port, &viewer, timeout, &mut report))?;
             }
-            let columns = if columns == "40" { 40 } else { 80 };
-            let theme = if *blue { term::CLASSIC } else { term::DARK };
             term::run(&mut port, command, columns, theme, *no_load, timeout)?;
             json!({})
         }

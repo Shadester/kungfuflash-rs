@@ -7,6 +7,8 @@
 ; once and then changed by the rest of the frame. Addresses are always the first
 ; screen's.
 ; Address 1 is the border: the data is one byte, its colour.
+; Address 2 shows the help, 3 does so with 40 columns, and 4 hides it. The data is
+; one byte, its colours. It uses the second screen, so no scroll may come between.
 ; With bit 7 of the address set, length counts 8x8 cells and the data is two
 ; character codes for each: the left half, then the right half plus $80. The
 ; host stores the font for this at FONT, like any other data.
@@ -143,8 +145,13 @@ data:   sta length
         jsr get
         beq far
         bmi text
+        cmp #>FONT
+        bcc screens             ; colours
+        cmp #>BITMAP
+        bcc store               ; there is only one font
+screens:
         ora screen
-        sta dest+1
+store:  sta dest+1
         ldy #0
 copy:
 .ifdef ACIA
@@ -163,7 +170,10 @@ copy:
 far:    lda dest
         bne edge
         jmp scroll
-edge:   jsr get
+edge:   cmp #2
+        bcc :+
+        jmp overlay
+:       jsr get
         sta $d020
         jmp main
 
@@ -213,6 +223,123 @@ page:
 .endrepeat
         clc
         bcc next
+
+overlay:
+        cmp #4
+        bne help
+        jsr get
+        lda screen
+        jsr show
+        jmp main
+
+; Draw the help on the screen not in use, and show it.
+help:   lsr a                   ; carry: 40 columns
+        ror narrow
+        lda screen
+        eor #OTHER
+        sta hidden
+        ora #>SCREEN
+        ldx #4
+        jsr area
+        jsr get                 ; the colours
+        jsr fill
+        lda hidden
+        ora #>BITMAP
+        ldx #32
+        jsr area
+        lda #0
+        jsr fill
+
+        lda #<help_text
+        sta source
+        lda #>help_text
+        sta source+1
+        lda #0
+line:   sta length
+        tax
+        lda bitmap_lo,x
+        sta dest
+        lda bitmap_hi,x
+        ora hidden
+        sta dest+1
+half:   jsr letter
+        bmi ended
+        tax                     ; the left half
+        bit narrow
+        bmi same
+        jsr letter
+        bpl same
+        lda #0                  ; the line ends in the middle of a cell
+        dec source              ; so read its end again
+        ldy source
+        cpy #$ff
+        bne same
+        dec source+1
+same:   ora #$80                ; the right half
+        tay
+.repeat 8, i
+        lda FONT+$100*i,x
+        ora FONT+$100*i,y
+        pha
+.endrepeat
+        ldy #7
+:       pla
+        sta (dest),y
+        dey
+        bpl :-
+        lda dest
+        clc
+        adc #8
+        sta dest
+        bcc :+
+        inc dest+1
+:       jmp half
+ended:  lda (source),y          ; Y is 0
+        beq shown
+        lda length
+        clc
+        adc #1
+        jmp line
+shown:  lda hidden
+        jsr show
+        jmp main
+
+; The next character code of the help, or $ff at the end of a line.
+letter: ldy #0
+        lda (source),y
+        inc source
+        bne :+
+        inc source+1
+:       sec
+        sbc #$20
+        bcs :+
+        lda #$ff
+:       rts
+
+; Fill X pages with A, from the page set by `area`.
+area:   sta dest+1
+        ldy #0
+        sty dest
+        rts
+fill:   sta (dest),y
+        iny
+        bne fill
+        inc dest+1
+        dex
+        bne fill
+        rts
+
+; Show the screen A, 0 or OTHER, from below the picture on.
+show:   tax
+border: lda $d011
+        bpl border
+        lda $dd00
+        ora #3
+        cpx #0
+        beq :+
+        eor #1
+:       sta $dd00
+        rts
 
 ; Copy each row from the screen in use to the other one, and use that.
 scroll: tay                     ; A is 0
@@ -296,11 +423,7 @@ colours:
 
 copied: lda hidden
         sta screen
-border: lda $d011               ; switch below the picture
-        bpl border
-        lda $dd00
-        eor #1
-        sta $dd00
+        jsr show
         jsr done
         jmp main
 
@@ -363,5 +486,10 @@ colours_hi:
 
 screen: .byte 0                 ; the one shown and changed: 0 or OTHER
 hidden: .byte 0                 ; the other one, while copying
+help_text:
+        .incbin "help.txt"      ; ASCII, as the codes are
+        .byte 0
+narrow: .byte 0                 ; bit 7: 40 columns
 key:    .byte 0                 ; still to send after its modifiers
 rows:   .res ROWS
+.assert * <= FONT, error, "the font would overwrite the end"

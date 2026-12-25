@@ -112,7 +112,12 @@ kff term                        # your shell
 kff term -- claude              # any command
 kff term --cols 40 -- ssh host  # bigger letters
 kff term --blue                 # light blue on blue, like C64 BASIC
+kff term --vice                 # in the VICE emulator, no cartridge needed
 ```
+
+`--vice` starts `x64sc` from [VICE](https://vice-emu.sourceforge.io); use
+`--vice=PATH` if it is not in your `PATH`. The emulated serial port is slow, so
+a full screen takes a few seconds. Closing the window ends the session.
 
 On Windows the shell is the one in `COMSPEC`, usually `cmd.exe`. If a command
 installed as a script does not start, run it through the shell:
@@ -156,7 +161,7 @@ while true; do kff term --no-load; sleep 2; done
 ```
 
 `--no-load` connects to the viewer that already runs, also after an earlier
-session. Stop the loop before you use the launcher, because the byte it sends
+session. After you update `kff`, copy `term.prg` again. Stop the loop before you use the launcher, because the byte it sends
 makes the launcher wait for a program from USB. Do not run `kff reset` between
 sessions; it opens the launcher.
 
@@ -168,6 +173,8 @@ sessions; it opens the launcher.
 | CTRL + letter | Ctrl + letter (CTRL+C interrupts) |
 | F1, F3 | Tab, Shift+Tab |
 | F5, F7 | Page Up, Page Down |
+| SHIFT or C= with F5, F7 | nothing: shows older or newer lines |
+| SHIFT or C= with F1 | nothing: shows these keys on the C64 |
 | SHIFT + RETURN | Alt+Enter (new line in Claude Code) |
 | DEL, INST, cursor keys, HOME, CLR | Backspace, Delete, arrows, Home, End |
 | £, ↑ | `\`, `^` |
@@ -175,12 +182,13 @@ sessions; it opens the launcher.
 | SHIFT with `-` `↑` `@` | `\|` `~` `` ` `` |
 
 The C64 program is [`crates/kff-cli/c64/term.s`](crates/kff-cli/c64/term.s).
-The built `term.prg` is part of `kff`; after changing the source, rebuild it
-with [cc65](https://cc65.github.io):
+The built `term.prg` is part of `kff`; after changing the source or `help.txt`, rebuild it
+and `term-vice.prg` for `--vice` with [cc65](https://cc65.github.io):
 
 ```sh
 cd crates/kff-cli/c64
 cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ term.s -o term.prg && rm term.o
+cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ --asm-define ACIA term.s -o term-vice.prg && rm term.o
 ```
 
 ## Debugging your own programs

@@ -67,10 +67,17 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   byte until the C64 reads it, so there is no other flow control.
 - Keys are translated in `key()`; the table for users is in the README. CTRL is
   checked first, because CTRL+Q/S/T share PETSCII codes with cursor, HOME, DEL.
-- Testing without hardware: build with `--asm-define ACIA` and run it in VICE
-  with the emulated 6551 (`-acia1`) joined to a pseudo terminal, then
-  `kff --port <pty> --baud 0 term --no-load`. The emulated chip drops bytes at
-  high rates, which is why that build uses 4800 baud.
+- Help: SHIFT or C= with F1 shows `c64/help.txt` until the next key. It is part of
+  the viewer, which draws it on the second screen, so it appears at once. The host
+  tells it when, and sends nothing else meanwhile. Keep the text the same as
+  `key()` and the README table.
+- Looking back: `look_back()` moves through the scrollback of `vt100` with F6 and
+  F8 (SHIFT or C= with F5/F7). Not SHIFT+C= with a cursor key: the C64 does not
+  report that. Programs on the alternate screen have no scrollback.
+- Testing without hardware: `kff term --vice` (`vice.rs`). VICE connects its
+  emulated 6551 to our TCP port and runs `term-vice.prg`, built from `term.s`
+  with `--asm-define ACIA`. The emulated chip drops bytes at high rates, which
+  is why that build uses 4800 baud.
 
 ## Working on the code
 
@@ -89,7 +96,8 @@ cargo fmt --all
   `3rd_party/ef3utils/Src`). Do not change bytes without checking there.
 - Data from disk images and from the C64 is untrusted: check bounds, and keep
   file names through `petscii::safe_file_name`.
-- Rebuild `crates/kff-cli/c64/term.prg` after editing `term.s` (see README).
+- Rebuild `term.prg` and `term-vice.prg` in `crates/kff-cli/c64` after editing
+  `term.s` (see README).
 - CI runs on Linux, macOS and Windows. COM ports are not files, and Windows does
   not report the cartridge's product name (see `port.rs`).
 - Release: set the version in `Cargo.toml`, then push a `vX.Y.Z` tag.
