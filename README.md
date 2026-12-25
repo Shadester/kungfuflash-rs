@@ -144,6 +144,10 @@ kff sid tune.sid --song 2
 kff sid *.sid --seconds 120     # each for two minutes; the last one plays on
 ```
 
+![A SID file with 19 songs playing on the C64](docs/sid.png)
+
+*Screenshot from the VICE emulator.*
+
 While it plays, type a command and press Enter:
 
 | Command | What it does |
