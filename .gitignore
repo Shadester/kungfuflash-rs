@@ -10,3 +10,4 @@
 !crates/kff-cli/c64/serve.prg
 !crates/kff-cli/c64/debug.prg
 !crates/kff-cli/c64/sid.prg
+!crates/kff-cli/c64/midi.prg

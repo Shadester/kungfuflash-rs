@@ -4,11 +4,17 @@
 //! so scripts and agents can use every command.
 
 mod debug;
+mod editor;
 mod font;
+mod inputs;
+mod midi;
+mod midifile;
 mod port;
 mod screenshot;
 mod serve;
 mod sid;
+mod sound;
+mod synth;
 mod term;
 mod vice;
 mod watch;
@@ -143,6 +149,27 @@ enum Command {
         /// With several files, go to the next one after this long
         #[arg(long, default_value_t = 180)]
         seconds: u64,
+    },
+    /// Play the SID from MIDI inputs and the C64 keyboard, with an editor for
+    /// the sound on the C64; or play MIDI files
+    Midi {
+        /// MIDI files to play [default: play live]
+        files: Vec<PathBuf>,
+        /// List the MIDI inputs (no cartridge needed)
+        #[arg(long, conflicts_with_all = ["files", "input", "no_load"])]
+        list: bool,
+        /// Use only the inputs with this in their name [default: all]
+        #[arg(long, conflicts_with = "files")]
+        input: Option<String>,
+        /// Sound to start with; with files, the sound for all parts
+        #[arg(long)]
+        sound: Option<String>,
+        /// File with your own sounds
+        #[arg(long, default_value = "kff-sounds.json")]
+        sounds: PathBuf,
+        /// The C64 side is already running
+        #[arg(long)]
+        no_load: bool,
     },
     /// Two-way serial console: stdin to the C64, C64 to stdout
     Monitor {
@@ -757,6 +784,71 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 .collect::<Result<Vec<_>>>()?;
             let first = song.unwrap_or(tunes[0].start);
             play(cli, &tunes, first, Duration::from_secs(*seconds), timeout)?;
+            json!({"files": files.len()})
+        }
+        Command::Midi {
+            files,
+            list,
+            input,
+            sound,
+            sounds,
+            no_load,
+        } => {
+            if *list {
+                let names = inputs::list()?;
+                if !cli.json {
+                    names.iter().for_each(|name| println!("{name}"));
+                    if names.is_empty() {
+                        eprintln!("no MIDI input found");
+                    }
+                }
+                return Ok(cli.json.then(|| json!({"inputs": names})));
+            }
+            let library = sound::Library::open(sounds)?;
+            let chosen = sound
+                .as_ref()
+                .map(|name| {
+                    library
+                        .find(name)
+                        .ok_or_else(|| Error::Format(format!("no sound named {name:?}")))
+                })
+                .transpose()?;
+            let songs = files
+                .iter()
+                .map(|f| {
+                    let song = midifile::Song::parse(&read_file(f)?)
+                        .map_err(|e| Error::Format(format!("{}: {e}", f.display())))?;
+                    Ok((file_name(f), song))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let (events, input_events) = mpsc::channel();
+            let opened = if files.is_empty() {
+                Some(inputs::open(input.as_deref(), &events)?)
+            } else {
+                None
+            };
+
+            let mut port = open()?;
+            if !no_load {
+                let program = formats::load_program("midi.prg", midi::PROGRAM, None)?;
+                block_on(launcher::send_prg(
+                    &mut port,
+                    &program,
+                    timeout,
+                    &mut report,
+                ))?;
+            }
+            if let Some((_inputs, names)) = opened {
+                eprintln!("the C64 keyboard plays notes; Ctrl-C ends this");
+                for name in names {
+                    eprintln!("MIDI input: {name}");
+                }
+                let editor = editor::Editor::new(library, chosen.unwrap_or(0));
+                midi::live(&mut port, editor, &input_events, timeout)?;
+            } else {
+                let sound = chosen.and_then(|at| library.get(at));
+                midi::files(&mut port, &songs, sound, timeout)?;
+            }
             json!({"files": files.len()})
         }
         Command::Monitor { options } => {

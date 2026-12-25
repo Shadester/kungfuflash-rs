@@ -206,7 +206,7 @@ pub fn choose(
 
 pub const CONTROLS: &str = "Enter or n: next song, p: previous, a number: that song, q: quit";
 
-fn screen_codes(text: &str) -> [u8; 40] {
+pub fn screen_codes(text: &str) -> [u8; 40] {
     let mut line = [b' '; 40];
     for (out, c) in line.iter_mut().zip(text.chars()) {
         *out = match c.to_ascii_uppercase() {

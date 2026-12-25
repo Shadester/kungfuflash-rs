@@ -8,6 +8,8 @@ for the Commodore 64, written in Rust:
   disks and tapes, and can also
   - use a folder as a [disk drive](#a-folder-as-a-disk-drive) of the C64,
   - play [SID files](#sid-files) on the C64,
+  - make the C64 a [synthesizer](#synthesizer) for MIDI keyboards, music programs
+    and MIDI files,
   - use the C64 as a [terminal](#terminal-on-the-c64),
   - [debug](#debugger) and [test](#tests-on-the-c64) your own programs,
 - a web page that runs programs and copies disks and tapes from the browser:
@@ -19,8 +21,8 @@ for the Commodore 64, written in Rust:
 
 > **Status:** not yet tested on a real cartridge. The bytes sent to the C64
 > match the original `ef3usb` client for every command that both have, checked
-> against a simulated C64. `term`, `serve`, `debug`, `sid` and `test FILE` were
-> tested in the VICE emulator.
+> against a simulated C64. `term`, `serve`, `debug`, `sid`, `midi` and
+> `test FILE` were tested in the VICE emulator.
 
 ## Install
 
@@ -80,6 +82,7 @@ off while a CRT or a mounted disk image runs.
 | `debug [FILE]` | [Debug](#debugger) a program: memory, registers, breakpoints, screenshots |
 | `test FILE` | Run a [test program](#tests-on-the-c64) and report its result |
 | `sid FILE...` | Play [SID files](#sid-files) |
+| `midi [FILE...]` | Use the C64 as a [synthesizer](#synthesizer), or play MIDI files |
 | `send-raw`, `recv-raw` | Raw bytes to and from the C64 |
 
 Global options: `--port`, `--timeout SECONDS` and `--json`.
@@ -156,6 +159,62 @@ interrupts (RSID).
 The C64 runs the tune itself, so it sounds as it should. Tunes in BASIC or for
 Compute's Sidplayer do not work, nor do tunes that load below `$0400`. Run
 `kff reset` to get the launcher back.
+
+## Synthesizer
+
+```sh
+kff midi                        # play live
+kff midi song.mid               # play MIDI files
+kff midi --list                 # MIDI inputs, no cartridge needed
+```
+
+`kff midi` plays the SID from all MIDI inputs of the computer at once, and from
+the C64 keyboard. `--input NAME` uses only the inputs with that in their name.
+Connect a MIDI keyboard before you start it. Ctrl-C ends it.
+
+For a music program:
+
+- macOS: choose `kff` as the MIDI output of the program.
+- Windows: install a virtual MIDI cable such as
+  [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html).
+- Linux: load `snd-virmidi`, and connect the program to it.
+
+### Sounds
+
+![The sound editor on the C64](docs/midi.png)
+
+*Screenshot from the VICE emulator.*
+
+| C64 key | What it does |
+|---|---|
+| Cursor up, down | Choose a setting |
+| Cursor left, right | Change it; you hear it at once |
+| `Z` to `/`, `Q` to `*` | Play notes; the keys between, such as `S` and `2`, are the black ones |
+| F1, F3 | Octave down, up |
+| F5, F7 | Previous, next sound |
+| RETURN | Save the sound under a new name |
+| RUN/STOP | Silence |
+
+From MIDI: program change selects a sound. Controllers 73, 75, 72, 74 and 71 set
+attack, decay, release, cutoff and resonance, and 7 the volume. Pitch bend, the
+modulation wheel and the sustain pedal work too.
+
+- The SID has three voices, so a fourth note replaces the oldest one. It has one
+  filter for all of them, and no volume for each voice, so all keys are equally
+  loud.
+- `voices` set to `FAT` plays one note with all three voices. Use it for `ring` and
+  `sync`; `ring` also needs the triangle wave.
+- Your sounds are in `kff-sounds.json` in the current folder, or in `--sounds
+  FILE`. You can edit and share the file. The built-in sounds never change.
+- `--sound NAME` chooses the first sound.
+
+### MIDI files
+
+Most files have more parts than the SID has voices. The highest part and the
+lowest part go first, then the other parts and last the drums. Files with few
+parts sound best. Each part gets the built-in sound closest to its instrument,
+or the one of `--sound NAME`. On the C64, SPACE pauses, and N and P change the
+file.
 
 ## Terminal on the C64
 
