@@ -4,6 +4,7 @@
 //! so scripts and agents can use every command.
 
 mod debug;
+mod disasm;
 mod editor;
 mod folder;
 mod font;
@@ -148,8 +149,13 @@ enum Command {
         #[arg(long)]
         entry: Option<String>,
         /// The C64 side is already running; keep the program that runs there
-        #[arg(long, conflicts_with_all = ["file", "entry"])]
+        #[arg(long, conflicts_with_all = ["file", "entry", "path"])]
         no_load: bool,
+        /// Labels of the program, in the format of VICE (`cl65 -g -Ln FILE`)
+        #[arg(long, value_name = "FILE")]
+        labels: Option<PathBuf>,
+        #[command(flatten)]
+        vice: ViceOption,
     },
     /// Play SID files on the C64. Enter or n: next song, p: previous, a number:
     /// that song, q: quit, and the music plays on
@@ -850,22 +856,21 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             file,
             entry,
             no_load,
+            labels,
+            vice,
         } => {
             let program = file
                 .as_ref()
                 .map(|f| formats::load_program(&file_name(f), &read_file(f)?, entry.as_deref()))
                 .transpose()?;
-            let mut port = open()?;
-            if !no_load {
-                let resident = formats::load_program("debug.prg", debug::RESIDENT, None)?;
-                block_on(launcher::send_prg(
-                    &mut port,
-                    &resident,
-                    timeout,
-                    &mut report,
-                ))?;
-            }
+            let labels = labels
+                .as_ref()
+                .map(|f| disasm::Labels::parse(&String::from_utf8_lossy(&read_file(f)?)))
+                .transpose()?;
+            let mut port = start(cli, vice, (debug::RESIDENT, vice::DEBUG), *no_load)?;
+            let timeout = slow(&port, timeout);
             let mut debugger = debug::Debugger::new(&mut port, timeout);
+            debugger.labels = labels.unwrap_or_default();
             if !no_load {
                 debugger.greet()?;
             }
@@ -875,7 +880,8 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             } else {
                 eprintln!("connected; `h` lists the commands");
             }
-            debugger.session()?;
+            let result = debugger.session();
+            port.end(result)?;
             return Ok(None);
         }
         Command::Sid {

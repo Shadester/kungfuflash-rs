@@ -42,7 +42,8 @@ kff reset                       # back to the launcher
 
 It takes PRG and P00 files, and programs inside D64, D71, D81 and T64 images. Writing
 your own? There is a [debugger](docs/debugging.md) with breakpoints and screenshots, and
-a way to run tests on the C64.
+a way to run tests on the C64. A [skill](docs/debugging.md#with-claude-code) lets Claude
+Code do that for you.
 
 ## Use the C64 as a terminal
 

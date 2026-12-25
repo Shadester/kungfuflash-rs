@@ -11,6 +11,7 @@
 ; 3: it had already stopped).
 ;
 ;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ debug.s -o debug.prg && rm debug.o
+;   cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ --asm-define ACIA debug.s -o debug-vice.prg && rm debug.o
 
 .include "usb.inc"
 

@@ -48,7 +48,7 @@ picks the wrong one, or finds several, give `--port COM3`.
 
 ## Without a cartridge
 
-`acid`, `midi`, `serve`, `show`, `sid` and `term` also run in the
+`acid`, `debug`, `midi`, `serve`, `show`, `sid` and `term` also run in the
 [VICE](https://vice-emu.sourceforge.io) emulator:
 
 ```sh

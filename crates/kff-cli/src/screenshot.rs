@@ -68,6 +68,35 @@ impl Picture {
         })
     }
 
+    /// The characters on the screen, or nothing for a bitmap. As if the program
+    /// uses the font of the C64; graphics characters become dots.
+    pub fn text(&self) -> Option<String> {
+        if self.vic[0x11] & 0x20 != 0 {
+            return None;
+        }
+        let lowercase = self.vic[0x18] & 2 != 0;
+        let character = |&code: &u8| match code & 0x7f {
+            0 => '@',
+            c @ 1..=26 if lowercase => (c + 0x60) as char,
+            c @ 1..=26 => (c + 0x40) as char,
+            27 => '[',
+            28 => '£',
+            29 => ']',
+            30 => '^',
+            31 => '_',
+            c @ 0x20..=0x3f => c as char,
+            c @ 0x41..=0x5a if lowercase => c as char,
+            0x60 => ' ',
+            _ => '.',
+        };
+        let rows = self.screen[..1000].chunks(40);
+        let rows: Vec<String> = rows
+            .map(|row| row.iter().map(character).collect::<String>())
+            .map(|row| row.trim_end().to_string())
+            .collect();
+        Some(rows.join("\n").trim_end().to_string())
+    }
+
     /// Colour of a pixel, and whether it covers sprites that go behind.
     fn graphics(&self, x: usize, y: usize) -> (u8, bool) {
         let cell = y / 8 * 40 + x / 8;

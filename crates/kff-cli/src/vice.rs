@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 /// The programs for the emulated 6551.
 pub const TERM: &[u8] = include_bytes!("../c64/term-vice.prg");
 pub const MIDI: &[u8] = include_bytes!("../c64/midi-vice.prg");
+pub const DEBUG: &[u8] = include_bytes!("../c64/debug-vice.prg");
 pub const SERVE: &[u8] = include_bytes!("../c64/serve-vice.prg");
 pub const SID: &[u8] = include_bytes!("../c64/sid-vice.prg");
 /// How long VICE may take to start and connect.

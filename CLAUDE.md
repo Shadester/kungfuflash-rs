@@ -94,7 +94,9 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   most 40 characters.
 - `debug.s` only stops the program and copies memory; registers are memory at
   `$CE03`. Breakpoints and steps are in `debug.rs`: a BRK is in memory only while
-  the program runs, and a step is a BRK at the next instruction.
+  the program runs, and a step is a BRK at the next instruction. `disasm.rs` has the
+  instructions and labels. Keep its commands the same in `HELP`, `docs/debugging.md` and
+  `skills/kff/SKILL.md`.
 - `sid.s` runs in the tape buffer, with more parts at `$02a7` and `$0200`. The tune's
   own code runs on the C64. The time comes from the clock in the CIA; VICE runs that
   on 50 Hz mains, so with `-ntsc` it is slow unless you add `-power60`.
@@ -115,8 +117,8 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   sequencer, `grid.rs` the C64 screen and keyboard, `pattern.rs` the steps and knobs.
   Notes start at exact times, not in `tick()`.
 - `midir` is not used on Linux, as it needs ALSA for the build.
-- `acid`, `midi`, `serve`, `show` and `sid` have `--vice` too: rebuild `midi-vice.prg`,
-  `serve-vice.prg` and `sid-vice.prg` with the `.prg`. To test the others in VICE, build with
+- `acid`, `debug`, `midi`, `serve`, `show` and `sid` have `--vice` too: rebuild
+  `debug-vice.prg`, `midi-vice.prg`, `serve-vice.prg` and `sid-vice.prg` with the `.prg`. To test the others in VICE, build with
   `--asm-define ACIA` (see `usb.inc`) and connect the 6551 like `vice.rs` does.
 
 ## Working on the code

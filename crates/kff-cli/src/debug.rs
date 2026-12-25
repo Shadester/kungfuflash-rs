@@ -1,6 +1,7 @@
 //! `kff debug`: look into a running C64 program. The C64 side is in
 //! `c64/debug.s`; everything beyond memory access happens here.
 
+use crate::disasm::{self, Labels};
 use crate::screenshot::{Picture, ALL_RAM};
 use kff_core::block_on;
 use kff_core::formats::Program;
@@ -25,18 +26,22 @@ const NOT_STOPPING: &str = "the program does not stop. It has interrupts off or 
      try the RESTORE key on the C64";
 
 const HELP: &str = "\
-Numbers are hexadecimal.
+Numbers are hexadecimal. ADDR can also be .LABEL or .LABEL+N, with --labels.
   stop              stop the program
   g [ADDR]          go on, or start at ADDR
-  s                 run one instruction; calls into ROM count as one
+  s [N]             run one instruction, or N (decimal); calls into ROM count as one
+  n                 the same, but any call counts as one
   b [ADDR]          set a breakpoint, or list them
   del ADDR          remove a breakpoint
   wait [SECONDS]    wait until the program stops (seconds are decimal)
   r [REG=VALUE...]  show or change registers: a x y sp p pc
+  d [ADDR [N]]      show N instructions (decimal), from the next one on
   m ADDR [END]      show memory
   w ADDR BYTE...    write memory
+  type TEXT         type on the C64; \\n is RETURN
+  text              show the text on the screen
+  shot FILE.png     save a picture of the screen; replaces the file
   save FILE ADDR END   write memory to a PRG file
-  shot FILE.png     save a picture of the screen
   q                 quit; the program goes on";
 
 fn mistake<T>(message: impl Into<String>) -> Result<T> {
@@ -86,25 +91,15 @@ impl Registers {
     }
 }
 
-fn instruction_length(opcode: u8) -> u16 {
-    match opcode {
-        0x20 => 3,
-        0x00 | 0x40 | 0x60 => 1,
-        _ => match opcode & 0x1f {
-            0x08 | 0x0a | 0x12 | 0x18 | 0x1a => 1,
-            0x02 if opcode < 0x80 => 1,
-            0x0c..=0x0f | 0x19 | 0x1b..=0x1f => 3,
-            _ => 2,
-        },
-    }
-}
-
 pub struct Debugger<'a, P> {
     port: &'a mut P,
     timeout: Duration,
     stopped: bool,
     /// A request to stop is on its way.
     asked: bool,
+    /// It hit a breakpoint, a BRK or RESTORE, and was not told to stop.
+    by_itself: bool,
+    pub labels: Labels,
     /// $01 for memory access, as the C64 has it now.
     bank: u8,
     registers: Registers,
@@ -122,6 +117,8 @@ impl<'a, P: Port> Debugger<'a, P> {
             timeout,
             stopped: false,
             asked: false,
+            by_itself: false,
+            labels: Labels::default(),
             bank: 0,
             registers: Registers::default(),
             breakpoints: BTreeSet::new(),
@@ -246,6 +243,7 @@ impl<'a, P: Port> Debugger<'a, P> {
             while self.next_stop(self.timeout)? != Some(3) {}
         }
         self.asked = false;
+        self.by_itself = reason == 1 || reason == 2;
         self.stopped = true;
         let mut registers = Registers::from_bytes(&self.read_as_is(REGISTERS, 8)?);
         self.registers = registers;
@@ -307,7 +305,12 @@ impl<'a, P: Port> Debugger<'a, P> {
         }
         self.stop()?;
         let result = f(self);
-        self.go()?;
+        if self.by_itself {
+            // At a breakpoint just now: not to be missed.
+            self.show_registers()?;
+        } else {
+            self.go()?;
+        }
         result
     }
 
@@ -320,7 +323,7 @@ impl<'a, P: Port> Debugger<'a, P> {
         let byte = |i: usize| code.get(i).copied().unwrap_or(0);
         let operand = u16::from_le_bytes([byte(1), byte(2)]);
         let opcode = byte(0);
-        let next = pc.wrapping_add(instruction_length(opcode));
+        let next = pc.wrapping_add(disasm::length(opcode));
         let pull = |debugger: &mut Self, skip: u8| -> Result<u16> {
             let mut at = |n: u8| -> Result<u8> {
                 let address = 0x100 | u16::from(sp.wrapping_add(skip + n));
@@ -373,6 +376,25 @@ impl<'a, P: Port> Debugger<'a, P> {
         }
     }
 
+    /// Like `step`, but a call into RAM also counts as one.
+    fn next(&mut self) -> Result<()> {
+        let Registers { pc, port, .. } = self.registers;
+        if self.read(pc, 1, port)?[0] != 0x20 {
+            return self.step();
+        }
+        let mut stops = self.breakpoints.clone();
+        stops.remove(&pc);
+        stops.insert(pc.wrapping_add(3));
+        self.resume(&stops.into_iter().collect::<Vec<_>>())?;
+        if self.poll(self.timeout)? {
+            Ok(())
+        } else {
+            Err(Error::Timeout(
+                "the call does not end; it still runs".into(),
+            ))
+        }
+    }
+
     fn go(&mut self) -> Result<()> {
         let Registers { pc, port, .. } = self.registers;
         // A BRK at PC would stop it again at once.
@@ -398,7 +420,10 @@ impl<'a, P: Port> Debugger<'a, P> {
         self.stop()?;
         let start = u16::from_le_bytes([program.data[0], program.data[1]]);
         let data = &program.data[2..];
-        self.write(start, data, ALL_RAM)?;
+        // In parts: each has its own timeout, and VICE is slow.
+        for (i, part) in data.chunks(4096).enumerate() {
+            self.write(start.wrapping_add((4096 * i) as u16), part, ALL_RAM)?;
+        }
         let command = if start == 0x0801 {
             // The end of the program, for BASIC.
             let end = (usize::from(start) + data.len()) as u16;
@@ -428,17 +453,17 @@ impl<'a, P: Port> Debugger<'a, P> {
             .collect();
         let length = (0x10000 - usize::from(r.pc)).min(3);
         let code = self.read(r.pc, length, r.port)?;
-        let used = usize::from(instruction_length(code[0])).min(length);
-        let code: Vec<String> = code[..used].iter().map(|b| format!("{b:02X}")).collect();
+        let place = self.labels.name(r.pc);
+        let place = place.map_or(String::new(), |l| format!(".{l}: "));
         println!(
-            "PC {:04X}  A {:02X}  X {:02X}  Y {:02X}  SP {:02X}  P {flags}  $01 {:02X}  next: {}",
+            "PC {:04X}  A {:02X}  X {:02X}  Y {:02X}  SP {:02X}  P {flags}  $01 {:02X}  next: {place}{}",
             r.pc,
             r.a,
             r.x,
             r.y,
             r.sp,
             r.port,
-            code.join(" ")
+            self.labels.instruction(r.pc, &code)
         );
         Ok(())
     }
@@ -450,7 +475,7 @@ impl<'a, P: Port> Debugger<'a, P> {
                 return mistake("give registers as NAME=VALUE");
             };
             if name.eq_ignore_ascii_case("pc") {
-                r.pc = address(value)?;
+                r.pc = self.labels.address(value)?;
                 continue;
             }
             let value = byte(value)?;
@@ -464,6 +489,63 @@ impl<'a, P: Port> Debugger<'a, P> {
             }
         }
         self.set_registers(r)
+    }
+
+    fn show_code(&mut self, start: Option<u16>, count: usize) -> Result<()> {
+        let (start, code) = self.paused(|d| {
+            let start = start.unwrap_or(d.registers.pc);
+            let length = (3 * count).min(0x10000 - usize::from(start));
+            Ok((start, d.read(start, length, d.registers.port)?))
+        })?;
+        let mut at = 0;
+        for _ in 0..count {
+            let Some(&opcode) = code.get(at) else { break };
+            let end = (at + usize::from(disasm::length(opcode))).min(code.len());
+            let address = start.wrapping_add(at as u16);
+            if let Some(label) = self.labels.name(address) {
+                println!(".{label}:");
+            }
+            let hex: Vec<String> = code[at..end].iter().map(|b| format!("{b:02X}")).collect();
+            let text = self.labels.instruction(address, &code[at..end]);
+            println!("{address:04X}  {:<8}  {text}", hex.join(" "));
+            at = end;
+        }
+        Ok(())
+    }
+
+    /// Puts text in the keyboard buffer of the KERNAL, which has 10 places.
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        let keys: Vec<u8> = text.replace("\\n", "\n").bytes().collect();
+        if !text.is_ascii() {
+            return mistake("only ASCII text");
+        }
+        for part in keys.chunks(10) {
+            let part: Vec<u8> = part.iter().map(|&b| petscii::from_ascii(b)).collect();
+            let end = Instant::now() + self.timeout;
+            loop {
+                let typed = self.paused(|d| {
+                    let empty = d.read(0xc6, 1, ALL_RAM)?[0] == 0;
+                    if empty {
+                        d.write(0x0277, &part, ALL_RAM)?;
+                        d.write(0xc6, &[part.len() as u8], ALL_RAM)?;
+                    }
+                    Ok(empty)
+                })?;
+                if typed {
+                    break;
+                }
+                if self.stopped {
+                    return mistake("the program is stopped, and earlier keys still wait for it");
+                }
+                if Instant::now() > end {
+                    return Err(Error::Timeout(
+                        "the program does not read the keyboard".into(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Ok(())
     }
 
     fn show_memory(&mut self, start: u16, end: u16) -> Result<()> {
@@ -502,7 +584,7 @@ impl<'a, P: Port> Debugger<'a, P> {
             }
             ("g", at @ ([] | [_])) => {
                 if let [at] = at {
-                    let pc = address(at)?;
+                    let pc = self.labels.address(at)?;
                     self.stop()?;
                     self.set_registers(Registers {
                         pc,
@@ -514,12 +596,35 @@ impl<'a, P: Port> Debugger<'a, P> {
                 }
                 self.go()?;
             }
-            ("s", []) => {
+            ("s" | "n", count @ ([] | [_])) => {
                 if !self.stopped {
                     return mistake("the program is running; stop it first");
                 }
-                self.step()?;
-                self.show_registers()?;
+                for _ in 0..decimal(count, 1)? {
+                    if command.eq_ignore_ascii_case("n") {
+                        self.next()?;
+                    } else {
+                        self.step()?;
+                    }
+                    self.show_registers()?;
+                }
+            }
+            ("d", []) => self.show_code(None, 16)?,
+            ("d", [start, count @ ..]) if count.len() < 2 => {
+                let start = self.labels.address(start)?;
+                self.show_code(Some(start), decimal(count, 16)?)?;
+            }
+            ("type", [_, ..]) => {
+                let text = line.trim_start()[command.len()..].trim_end_matches(['\r', '\n']);
+                self.type_text(&text[1..])?;
+            }
+            ("text", []) => {
+                let picture =
+                    self.paused(|d| Picture::take(|at, length, bank| d.read(at, length, bank)))?;
+                match picture.text() {
+                    Some(text) => println!("{text}"),
+                    None => return mistake("the screen shows a bitmap; use `shot`"),
+                }
             }
             ("b", []) => {
                 for address in &self.breakpoints {
@@ -527,7 +632,7 @@ impl<'a, P: Port> Debugger<'a, P> {
                 }
             }
             ("b", [at]) => {
-                let at = address(at)?;
+                let at = self.labels.address(at)?;
                 if at < 2 || overlaps(&(at.into()..usize::from(at) + 1), &RESERVED) {
                     return mistake("cannot stop there");
                 }
@@ -540,7 +645,7 @@ impl<'a, P: Port> Debugger<'a, P> {
                 })?;
             }
             ("del", [at]) => {
-                let at = address(at)?;
+                let at = self.labels.address(at)?;
                 if !self.breakpoints.contains(&at) {
                     return mistake("no breakpoint there");
                 }
@@ -571,17 +676,19 @@ impl<'a, P: Port> Debugger<'a, P> {
                 }
             }
             ("m", [start]) => {
-                let start = address(start)?;
+                let start = self.labels.address(start)?;
                 self.show_memory(start, start.saturating_add(0x7f))?;
             }
-            ("m", [start, end]) => self.show_memory(address(start)?, address(end)?)?,
+            ("m", [start, end]) => {
+                self.show_memory(self.labels.address(start)?, self.labels.address(end)?)?
+            }
             ("w", [start, bytes @ ..]) if !bytes.is_empty() => {
-                let start = address(start)?;
+                let start = self.labels.address(start)?;
                 let bytes = bytes.iter().map(|b| byte(b)).collect::<Result<Vec<_>>>()?;
                 self.paused(|d| d.write(start, &bytes, d.registers.port))?;
             }
             ("save", [file, start, end]) => {
-                let (start, end) = (address(start)?, address(end)?);
+                let (start, end) = (self.labels.address(start)?, self.labels.address(end)?);
                 let length = length(start, end)?;
                 crate::refuse_overwrite(Path::new(file), false)?;
                 let mut data = start.to_le_bytes().to_vec();
@@ -589,7 +696,9 @@ impl<'a, P: Port> Debugger<'a, P> {
                 crate::write_file(Path::new(file), &data)?;
             }
             ("shot", [file]) => {
-                crate::refuse_overwrite(Path::new(file), false)?;
+                if !file.to_ascii_lowercase().ends_with(".png") {
+                    return mistake("the name has to end with .png");
+                }
                 let picture =
                     self.paused(|d| Picture::take(|at, length, bank| d.read(at, length, bank)))?;
                 crate::write_file(Path::new(file), &picture.png())?;
@@ -637,9 +746,15 @@ impl<'a, P: Port> Debugger<'a, P> {
     }
 }
 
-fn address(text: &str) -> Result<u16> {
-    u16::from_str_radix(text.trim_start_matches('$'), 16)
-        .map_err(|_| Error::Format(format!("{text:?} is not a hexadecimal address")))
+/// The count in the first argument, if there is one.
+fn decimal(arguments: &[&str], default: usize) -> Result<usize> {
+    match arguments {
+        [text] => match text.parse() {
+            Ok(n @ 1..=10_000) => Ok(n),
+            _ => mistake(format!("{text:?} is not a number from 1 to 10000")),
+        },
+        _ => Ok(default),
+    }
 }
 
 fn byte(text: &str) -> Result<u8> {
@@ -748,6 +863,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_does_not_miss_a_breakpoint() {
+        let mut c64 = fake();
+        let mut d = Debugger::new(&mut c64, T);
+        d.stop().unwrap();
+        d.execute("b 1010").unwrap();
+        d.execute("g").unwrap(); // stops at once, before anyone looks
+        d.execute("m 1000").unwrap();
+        assert!(d.stopped);
+        d.execute("wait").unwrap();
+        assert_eq!(d.registers.pc, 0x1010);
+    }
+
+    #[test]
+    fn typing_uses_the_keyboard_buffer() {
+        let mut c64 = fake();
+        c64.memory[0xc6] = 0;
+        let mut d = Debugger::new(&mut c64, T);
+        d.execute("type  list\\n").unwrap();
+        assert!(!d.stopped);
+        assert_eq!(c64.memory[0xc6], 6);
+        assert_eq!(&c64.memory[0x0277..0x027d], b" LIST\r");
+        let mut d = Debugger::new(&mut c64, T);
+        assert!(d.execute("type x").is_err()); // nobody reads the first keys
+    }
+
+    #[test]
     fn next_instruction() {
         let mut c64 = fake();
         let mut d = Debugger::new(&mut c64, T);
@@ -778,7 +919,7 @@ mod tests {
 
     #[test]
     fn lengths() {
-        let of = |n: u16| (0..=255u8).filter(|&o| instruction_length(o) == n).count();
+        let of = |n: u16| (0..=255u8).filter(|&o| disasm::length(o) == n).count();
         assert_eq!((of(1), of(2), of(3)), (47, 128, 81));
         for (opcode, n) in [
             (0xa2, 2),
@@ -788,7 +929,7 @@ mod tests {
             (0x0a, 1),
             (0x6c, 3),
         ] {
-            assert_eq!(instruction_length(opcode), n, "{opcode:02x}");
+            assert_eq!(disasm::length(opcode), n, "{opcode:02x}");
         }
     }
 
