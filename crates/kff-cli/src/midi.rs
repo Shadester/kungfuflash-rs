@@ -14,6 +14,7 @@ pub const PROGRAM: &[u8] = include_bytes!("../c64/midi.prg");
 
 const STORED: u8 = 0x7f;
 const HELLO: u8 = 0x7e;
+const START: u8 = 0x7d;
 /// The C64 ends the notes after a second without a byte.
 const ALIVE: Duration = Duration::from_millis(250);
 
@@ -48,17 +49,17 @@ impl Parser {
 }
 
 /// The C64: gets changes one batch at a time, so that nothing piles up.
-struct Link<'a, P> {
+pub struct Link<'a, P> {
     port: &'a mut P,
     timeout: Duration,
     waiting: bool,
     last: Instant,
     screen: [Option<u8>; SCREEN],
-    pal: bool,
+    pub pal: bool,
 }
 
 impl<'a, P: Port> Link<'a, P> {
-    fn connect(port: &'a mut P, timeout: Duration) -> Result<Self> {
+    pub fn connect(port: &'a mut P, timeout: Duration) -> Result<Self> {
         let end = Instant::now() + timeout;
         // The C64 may still be starting, so ask again.
         'ask: loop {
@@ -85,6 +86,62 @@ impl<'a, P: Port> Link<'a, P> {
         Err(Error::Timeout(
             "no answer from the synthesizer on the C64".into(),
         ))
+    }
+
+    /// The keys that went down within `time`, or sooner if there are some.
+    pub fn keys(&mut self, time: Duration) -> Result<Vec<u8>> {
+        let mut bytes = [0; 64];
+        let n = block_on(self.port.read(&mut bytes, Some(time)))?;
+        let mut keys = Vec::new();
+        for &byte in &bytes[..n] {
+            match byte {
+                STORED => self.waiting = false,
+                0x80..=0xbf => keys.push(byte & 0x3f),
+                _ => {}
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Waits until the C64 has done everything so far. Returns the keys that went
+    /// down meanwhile.
+    pub fn settle(&mut self) -> Result<Vec<u8>> {
+        block_on(self.port.write_all(&[STORED], Some(self.timeout)))?;
+        self.waiting = true;
+        let mut keys = Vec::new();
+        let end = Instant::now() + self.timeout;
+        while self.waiting {
+            if Instant::now() > end {
+                return Err(Error::Timeout("the C64 does not answer any more".into()));
+            }
+            keys.extend(self.keys(Duration::from_millis(50))?);
+        }
+        Ok(keys)
+    }
+
+    /// Starts the program at `fli::PROGRAM`. Any byte ends it, but send only one:
+    /// `settle` does.
+    pub fn start(&mut self) -> Result<()> {
+        block_on(self.port.write_all(&[START], Some(self.timeout)))
+    }
+
+    /// Stores memory and waits until it is there. Returns the keys that went
+    /// down meanwhile.
+    pub fn store(&mut self, address: u16, data: &[u8]) -> Result<Vec<u8>> {
+        let mut keys = Vec::new();
+        // Parts, so that a slow link does not look like a dead one.
+        for (i, part) in data.chunks(1000).enumerate() {
+            let mut out = Vec::new();
+            for (j, record) in part.chunks(127).enumerate() {
+                out.push(0x80 | record.len() as u8);
+                let at = address + (1000 * i + 127 * j) as u16;
+                out.extend_from_slice(&at.to_le_bytes());
+                out.extend_from_slice(record);
+            }
+            block_on(self.port.write_all(&out, Some(self.timeout)))?;
+            keys.extend(self.settle()?);
+        }
+        Ok(keys)
     }
 
     /// Sends what has changed if the C64 is ready. Returns the keys that went
@@ -299,9 +356,9 @@ mod tests {
     }
 
     /// Does what `midi.s` does, except the keyboard.
-    struct C64 {
-        memory: Vec<u8>,
-        out: VecDeque<u8>,
+    pub struct C64 {
+        pub memory: Vec<u8>,
+        pub out: VecDeque<u8>,
         gates: usize,
     }
 
@@ -325,10 +382,15 @@ mod tests {
                         self.out.push_back(STORED);
                         rest
                     }
+                    START => {
+                        self.memory[0xd011] = 0x3b;
+                        rest
+                    }
                     n @ 0x80.. => {
                         let at = usize::from(u16::from_le_bytes([rest[0], rest[1]]));
                         let (text, rest) = rest[2..].split_at(usize::from(n & 0x7f));
-                        assert!((0x400..0x7e8).contains(&at) && at + text.len() <= 0x7e8);
+                        // Its own program must stay.
+                        assert!(at >= 0x400 && !(0x801..0xa00).contains(&at));
                         self.memory[at..at + text.len()].copy_from_slice(text);
                         rest
                     }
@@ -345,6 +407,53 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_picture_arrives() {
+        let picture = crate::picture::Picture {
+            bitmap: (0..8000).map(|i| (i % 251) as u8).collect(),
+            screen: vec![0x12; 1000],
+            multicolour: Some((vec![3; 1000], 6)),
+            border: 6,
+        };
+        let mut c64 = C64 {
+            memory: vec![0; 0x10000],
+            out: VecDeque::new(),
+            gates: 0,
+        };
+        let pictures = [(
+            "one".to_string(),
+            crate::show::Image::Plain(picture.clone()),
+        )];
+        crate::show::run(&mut c64, &pictures, None, false, Duration::from_secs(1)).unwrap();
+        assert_eq!(c64.memory[0x6000..][..8000], picture.bitmap);
+        assert_eq!(c64.memory[0x4400..][..1000], picture.screen);
+        assert_eq!(c64.memory[0xd800..][..1000], [3; 1000]);
+        let registers = [0xd011, 0xd016, 0xd018, 0xd020, 0xd021, 0xdd00];
+        assert_eq!(
+            registers.map(|r| c64.memory[r]),
+            [0x3b, 0x18, 0x18, 6, 6, 6]
+        );
+    }
+
+    #[test]
+    fn an_ifli_picture_arrives() {
+        let mut file = vec![0; 33603];
+        file[2 + 0x1000] = 1; // line 4 of the first cell
+        file[0x4402 + 0x1000] = 2;
+        file[0x6402] = 3;
+        let image = crate::show::Image::open(&file, crate::show::Mode::Hires).unwrap();
+        let mut c64 = C64 {
+            memory: vec![0; 0x10000],
+            out: VecDeque::new(),
+            gates: 0,
+        };
+        let pictures = [("one".to_string(), image)];
+        crate::show::run(&mut c64, &pictures, None, false, Duration::from_secs(1)).unwrap();
+        // The part for $d000 must not go to the I/O registers.
+        let places = [0x5000, 0x8000, 0xe000, 0xd000, 0xd011];
+        assert_eq!(places.map(|p| c64.memory[p]), [1, 2, 3, 0, 0x3b]);
     }
 
     #[test]

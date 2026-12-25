@@ -14,7 +14,7 @@ kff run prog.prg --monitor --petscii --duration 10
 - Always give `monitor`, `run --monitor` and `run --watch` a `--duration`, or they never end.
 - `kff test prog.prg` resets, runs a test and exits 1 if it fails (`examples/test.s`).
 - `kff debug prog.prg` takes commands on stdin; `shot FILE.png` shows you the screen.
-- `serve` and `midi` without files never end.
+- `serve`, `midi` without files and `show` with several files never end.
 - `--json` puts `{"ok":…}` on stdout. Messages and progress go to stderr.
 - A launcher timeout means the C64 is not showing the launcher: `kff reset`.
 - `write-disk --yes` and `format --yes` destroy a real floppy. Ask the user first.
@@ -82,7 +82,7 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   with `--asm-define ACIA`. The emulated chip drops bytes at high rates, which
   is why that build uses 4800 baud.
 
-## `serve`, `debug`, `sid` and `midi`
+## `serve`, `debug`, `sid`, `midi` and `show`
 
 - Each is a C64 program in `c64/` and a module in `src/` with the same name. The
   protocol is at the top of the `.s` file; change both sides together.
@@ -101,6 +101,12 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
 - `midi.rs` sends one batch at a time and waits for its answer, so changes merge
   when the link is slow. The C64 ends the notes after a second without a byte;
   this is what stops them after Ctrl-C.
+- `show` uses `midi.prg` and `midi::Link` too. `show.rs` loads each picture out of
+  sight, `picture.rs` has the file formats and the conversion.
+- `fli.rs` makes a 6502 program for each FLI picture, with exact cycles per line (63
+  for PAL, 65 for NTSC). Check changes with random files in VICE (`-warp` works),
+  pixel by pixel. `midi.s` runs it at `$1000`; it calls `idle` at `$0810`.
+- `nufli.rs`: the file shows itself. Only its endless loop changes, to call `idle`.
 - `midir` is not used on Linux, as it needs ALSA for the build.
 - To test in VICE, build with `--asm-define ACIA` (see `usb.inc`) and connect the
   emulated 6551 like `vice.rs` does. There is no `--vice` for these.

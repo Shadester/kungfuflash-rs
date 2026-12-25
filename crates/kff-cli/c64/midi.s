@@ -1,10 +1,12 @@
-; The C64 side of `kff midi`: stores what the host sends, in the SID or on the
-; screen, and reports the keyboard. The host does everything else.
+; The C64 side of `kff midi` and `kff show`: stores what the host sends, in the
+; SID or in memory, and reports the keyboard. The host does everything else.
 ;
 ; Host to C64:
 ;   0-$18, value                    SID register
-;   $80 | length, address, data     memory: the screen (length 1-127)
+;   $80 | length, address, data     memory, such as the screen (length 1-127)
 ;   $7f                             answer $7f: everything before is stored
+;   $7d                             run the program at $1000. It asks `idle`, which
+;                                   is always at $0810, when to return.
 ;   $7e                             answer $50 for NTSC or $51 for PAL
 ; C64 to host: these answers, and keys: column * 8 + row, plus $80 when it goes
 ; down.
@@ -19,7 +21,11 @@ NMINV   = $0318
 SCAN    = 5000          ; cycles between looks at the keyboard
 SECOND  = 200           ; of these
 
-        sei
+        jmp start
+        jmp idle
+.assert * = $0813, error
+
+start:  sei
         lda #<ignore            ; RUN/STOP+RESTORE would leave this program
         sta NMINV
         lda #>ignore
@@ -56,6 +62,8 @@ byte:   lda #SECOND
         beq echo
         cmp #$7e
         beq hello
+        cmp #$7d
+        beq run
         tax
         jsr get
         sta $d400,x
@@ -68,6 +76,16 @@ hello:  lda PALNTS
         ora #$50
         tax
         jsr put
+        jmp main
+
+run:    lda #1
+        sta held
+        jsr $1000
+        ldx #7                  ; report the key that ended it
+        lda #0
+:       sta before,x
+        dex
+        bpl :-
         jmp main
 
 store:  and #$7f
@@ -131,6 +149,34 @@ next:   dex
         bpl column
 done:   rts
 
+; Sets the carry if a byte has arrived, or if N, P or SPACE went down.
+idle:   if_received leave
+        ldy #1
+        lda #$ef
+        sta $dc00
+        bit $dc01
+        bpl :+
+        lda #$df
+        sta $dc00
+        lda $dc01
+        and #2
+        beq :+
+        lda #$7f
+        sta $dc00
+        lda $dc01
+        and #$10
+        beq :+
+        dey
+:       ldx held
+        sty held
+        clc
+        bne :+
+        tya
+        lsr
+:       rts
+leave:  sec
+        rts
+
 get:    if_received :+
         jmp get
 :       lda USB_DATA
@@ -147,4 +193,5 @@ columns: .byte $fe, $fd, $fb, $f7, $ef, $df, $bf, $7f
 bits:   .byte 1, 2, 4, 8, 16, 32, 64, 128
 before: .res 8
 patience: .byte 0
+held:   .byte 0
 code:   .byte 0

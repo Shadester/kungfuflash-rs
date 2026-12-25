@@ -5,13 +5,17 @@
 
 mod debug;
 mod editor;
+mod fli;
 mod font;
 mod inputs;
 mod midi;
 mod midifile;
+mod nufli;
+mod picture;
 mod port;
 mod screenshot;
 mod serve;
+mod show;
 mod sid;
 mod sound;
 mod synth;
@@ -168,6 +172,34 @@ enum Command {
         #[arg(long, default_value = "kff-sounds.json")]
         sounds: PathBuf,
         /// The C64 side is already running
+        #[arg(long)]
+        no_load: bool,
+    },
+    /// Show pictures on the C64: Koala, Art Studio, Doodle, FLI, NUFLI, PNG and
+    /// JPEG. With
+    /// several, N and P on the C64 change between them until Ctrl-C
+    Show {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Convert PNG and JPEG to 320x200 with 2 colours in each 8x8 pixels,
+        /// not 160x200 with 4
+        #[arg(long)]
+        hires: bool,
+        /// Convert PNG and JPEG to FLI: 160x200 with 4 colours in each 4x1
+        /// pixels, but a black edge at the left
+        #[arg(long, conflicts_with = "hires")]
+        fli: bool,
+        /// With several pictures, change to the next one after this long
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        seconds: Option<u64>,
+        /// Store the picture as .koa, .art (--hires) or .fli (--fli), and do not
+        /// show it
+        #[arg(long, conflicts_with_all = ["seconds", "no_load"])]
+        save: Option<PathBuf>,
+        /// Replace the file of --save
+        #[arg(long, requires = "save")]
+        force: bool,
+        /// The C64 side is already running, after an earlier `show`
         #[arg(long)]
         no_load: bool,
     },
@@ -850,6 +882,55 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                 midi::files(&mut port, &songs, sound, timeout)?;
             }
             json!({"files": files.len()})
+        }
+        Command::Show {
+            files,
+            hires,
+            fli,
+            seconds,
+            save,
+            force,
+            no_load,
+        } => {
+            let mode = match (hires, fli) {
+                (true, _) => show::Mode::Hires,
+                (_, true) => show::Mode::Fli,
+                _ => show::Mode::Multicolour,
+            };
+            let pictures = files
+                .iter()
+                .map(|f| {
+                    let picture = show::Image::open(&read_file(f)?, mode)
+                        .map_err(|e| Error::Format(format!("{}: {e}", f.display())))?;
+                    Ok((file_name(f), picture))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if let Some(output) = save {
+                let [(_, picture)] = &pictures[..] else {
+                    return Err(Error::Format("--save needs a single picture".into()));
+                };
+                let (data, end) = picture.to_c64()?;
+                if formats::extension(&file_name(output)) != end {
+                    return Err(Error::Format(format!("the output must end in .{end}")));
+                }
+                refuse_overwrite(output, *force)?;
+                write_file(output, &data)?;
+                json!({"file": output.display().to_string(), "bytes": data.len()})
+            } else {
+                let mut port = open()?;
+                if !no_load {
+                    let program = formats::load_program("show.prg", midi::PROGRAM, None)?;
+                    block_on(launcher::send_prg(
+                        &mut port,
+                        &program,
+                        timeout,
+                        &mut report,
+                    ))?;
+                }
+                let each = seconds.map(Duration::from_secs);
+                show::run(&mut port, &pictures, each, *no_load, timeout)?;
+                json!({"files": files.len()})
+            }
         }
         Command::Monitor { options } => {
             let mut port = open()?;
