@@ -4,7 +4,7 @@ members = ["crates/kff-core", "crates/kff-cli", "crates/kff-web"]
 default-members = ["crates/kff-core", "crates/kff-cli", "crates/kff-web"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 rust-version = "1.88"
 license = "Zlib"
