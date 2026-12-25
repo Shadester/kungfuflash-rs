@@ -27,6 +27,12 @@ pub struct Link<'a, P> {
     last: Instant,
     screen: [Option<u8>; SCREEN],
     pub pal: bool,
+    /// When the next note comes. The link is kept free for it.
+    pub due: Option<Instant>,
+    /// How long a byte takes, in seconds, with its share of the answer.
+    pace: f32,
+    /// The bytes that wait for an answer.
+    sent: usize,
 }
 
 impl<'a, P: Port> Link<'a, P> {
@@ -49,6 +55,9 @@ impl<'a, P: Port> Link<'a, P> {
                         last: Instant::now(),
                         screen: [None; SCREEN],
                         pal: byte[0] == 0x51,
+                        due: None,
+                        pace: 0.0,
+                        sent: 0,
                     });
                 }
             }
@@ -136,7 +145,11 @@ impl<'a, P: Port> Link<'a, P> {
             .await?;
         for &byte in &bytes[..n] {
             match byte {
-                STORED => self.waiting = false,
+                STORED => {
+                    self.waiting = false;
+                    let pace = self.last.elapsed().as_secs_f32() / self.sent.max(1) as f32;
+                    self.pace += (pace - self.pace) / 4.0;
+                }
                 _ if byte & 0x40 == 0 => keys.push((byte & 0x3f, byte & 0x80 != 0)),
                 _ => {}
             }
@@ -147,16 +160,35 @@ impl<'a, P: Port> Link<'a, P> {
             }
             return Ok(keys);
         }
+        let room = self.room();
+        if room < 7 {
+            return Ok(keys); // the filter alone takes this many bytes
+        }
         let mut out: Vec<u8> = changes().iter().flat_map(|&(r, v)| [r, v]).collect();
         // Drawing must not hold up the notes.
-        self.draw(screen, if out.is_empty() { 40 } else { 8 }, &mut out);
+        let limit = if out.is_empty() { 40 } else { 8 };
+        // Without the header of the record and the question for an answer.
+        let limit = limit.min(room.saturating_sub(out.len() + 4));
+        if limit > 0 {
+            self.draw(screen, limit, &mut out);
+        }
         if !out.is_empty() || self.last.elapsed() > ALIVE {
             out.push(STORED);
             self.port.write_all(&out, Some(self.timeout)).await?;
             self.waiting = true;
+            self.sent = out.len();
             self.last = Instant::now();
         }
         Ok(keys)
+    }
+
+    /// How many bytes the C64 can take before the next note.
+    fn room(&self) -> usize {
+        let Some(due) = self.due else {
+            return usize::MAX;
+        };
+        let free = due.saturating_duration_since(Instant::now()).as_secs_f32();
+        (free / self.pace.max(1e-6)) as usize
     }
 
     /// Adds the first part of the screen that differs.

@@ -120,6 +120,9 @@ impl Voice {
     }
 }
 
+/// The part of a step that a note lasts.
+const GATE: f32 = 0.55;
+
 /// Plays the steps of a pattern at their exact times.
 pub struct Sequencer {
     pub at: usize,
@@ -140,6 +143,17 @@ impl Sequencer {
         }
     }
 
+    /// When a note starts or ends next, after `run`.
+    pub fn due(&self, pattern: &Pattern, now: Instant) -> Instant {
+        let length = pattern.duration(self.at);
+        let end = self.since + length.mul_f32(GATE);
+        if !pattern.steps[self.at].slide && now < end {
+            end
+        } else {
+            self.since + length
+        }
+    }
+
     /// Does all that is due. Returns early with true at the end of the pattern,
     /// when it can change.
     pub fn run(&mut self, pattern: &Pattern, voice: &mut Voice, now: Instant) -> bool {
@@ -156,7 +170,7 @@ impl Sequencer {
             }
             let length = pattern.duration(self.at);
             if now < self.since + length {
-                if !step.slide && now >= self.since + length.mul_f32(0.55) {
+                if !step.slide && now >= self.since + length.mul_f32(GATE) {
                     voice.stop();
                 }
                 return false;
@@ -190,6 +204,7 @@ pub async fn live<P: Port>(
             let mut grid = grid.borrow_mut();
             voice.run(&grid.pattern.knobs, now - last);
             grid.run(&mut voice, now);
+            link.due = grid.due(now);
             grid.draw()
         };
         last = now;
@@ -201,6 +216,7 @@ pub async fn live<P: Port>(
         }
     }
     voice.stop();
+    link.due = None;
     let (knobs, screen) = {
         let grid = grid.borrow();
         (grid.pattern.knobs, grid.draw())
@@ -233,6 +249,25 @@ mod tests {
             voice.changes(&pattern.knobs);
         }
         out
+    }
+
+    #[test]
+    fn knows_when_the_next_note_starts_or_ends() {
+        let mut pattern = pattern("A1 A1 A1");
+        pattern.steps[1].slide = true;
+        let start = Instant::now();
+        let mut sequencer = Sequencer::new(start);
+        let mut voice = Voice::new(true);
+        let mut now = start;
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            sequencer.run(&pattern, &mut voice, now);
+            now = sequencer.due(&pattern, now);
+            events.push(now - start);
+        }
+        let first = pattern.duration(0);
+        let second = first + pattern.duration(1); // no end: it slides
+        assert_eq!(events, [first.mul_f32(GATE), first, second]);
     }
 
     #[test]

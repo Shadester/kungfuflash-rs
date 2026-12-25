@@ -69,6 +69,12 @@ impl Grid {
         }
     }
 
+    /// When the sequencer has something to do next.
+    pub fn due(&self, now: Instant) -> Option<Instant> {
+        let sequencer = self.sequencer.as_ref()?;
+        Some(sequencer.due(&self.pattern, now))
+    }
+
     pub fn play(&mut self, on: bool) {
         self.stops = !on;
         self.sequencer = on.then(|| Sequencer::new(Instant::now()));
