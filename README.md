@@ -11,6 +11,9 @@ Connect your Commodore 64 to your computer with the USB port of a
 - use a folder as its [disk drive](docs/disks.md), and copy floppies and tapes,
 - [debug and test](docs/debugging.md) your own programs.
 
+**[Try it in your browser](https://www.shinynewthings.net/kungfuflash-rs/)**, with nothing to install, or use the
+`kff` command:
+
 ```sh
 kff run game.prg                # load and run
 kff term -- claude              # Claude Code, or any command, on the C64
