@@ -2,21 +2,25 @@
 
 USB tools for the [Kung Fu Flash](https://codeberg.org/KimJorgensen/KungFuFlash)
 and [Kung Fu Flash 2](https://codeberg.org/KimJorgensen/KungFuFlash2) cartridges
-for the Commodore 64, written in Rust:
+for the Commodore 64, written in Rust. There are two:
 
-- `kff`, a command line tool that works well in scripts. It runs programs, copies
-  disks and tapes, and can also
-  - use a folder as a [disk drive](#a-folder-as-a-disk-drive) of the C64,
-  - play [SID files](#sid-files) on the C64,
-  - show [pictures](#pictures) on the C64,
-  - play an [acid bass line](#acid-bass-line) in the style of the TB-303,
-  - make the C64 a [synthesizer](#synthesizer) for MIDI keyboards, music programs
-    and MIDI files,
-  - use the C64 as a [terminal](#terminal-on-the-c64),
-  - [debug](#debugger) and [test](#tests-on-the-c64) your own programs,
-- a [web page](#web-version) that runs programs, shows pictures, plays SID files and
-  bass lines, and copies disks and tapes from the browser:
-  <https://www.shinynewthings.net/kungfuflash-rs/>
+- `kff`, a command line tool that also works well in scripts,
+- a [web page](https://www.shinynewthings.net/kungfuflash-rs/) for Chrome, Edge and
+  Opera, with nothing to install.
+
+| | `kff` | Web page |
+|---|---|---|
+| Run programs, copy [disks and tapes](#disks-and-tapes) | yes | yes |
+| Show [pictures](#pictures) on the C64 | yes | yes |
+| Play [SID files](#sid-files) | yes | yes |
+| Play an [acid bass line](#acid-bass-line) in the style of the TB-303 | yes | yes |
+| Make the C64 a [synthesizer](#synthesizer) for MIDI | yes | |
+| Use the C64 as a [terminal](#terminal-on-the-c64) | yes | |
+| Use a folder as a [disk drive](#a-folder-as-a-disk-drive) of the C64 | yes | |
+| [Debug and test](#debugging-your-own-programs) your own programs | yes | |
+
+No cartridge? Try it [in an emulator](#without-a-cartridge). Free to use and change,
+under the [zlib license](#license).
 
 ![The web page with a picture and a bass line that plays](docs/screenshot.png)
 
@@ -24,8 +28,7 @@ for the Commodore 64, written in Rust:
 
 > **Status:** not yet tested on a real cartridge. The bytes sent to the C64
 > match the original `ef3usb` client for every command that both have, checked
-> against a simulated C64. `term`, `serve`, `debug`, `sid`, `midi`,
-> `show`, `acid` and `test FILE` were tested in the VICE emulator.
+> against a simulated C64. The C64 programs were tested in the VICE emulator.
 
 ## Install
 
@@ -55,6 +58,20 @@ The cartridge shows up as an ordinary serial port, so no driver is needed.
 Windows does not report the cartridge's name, so `kff` there takes any serial
 port with its USB IDs (`0483:5740`), which other STM32 devices share. If it
 picks the wrong one, or finds several, give `--port COM3`.
+
+## Without a cartridge
+
+`acid`, `midi`, `show`, `sid` and `term` also run in the
+[VICE](https://vice-emu.sourceforge.io) emulator:
+
+```sh
+kff acid --vice
+kff sid tune.sid --vice
+kff show photo.jpg --vice=/path/to/x64sc     # if it is not in your PATH
+```
+
+The emulated serial port is slow: a picture takes about 20 seconds, and a SID file
+often more than 10. Closing the window ends `kff`.
 
 ## Use
 
@@ -90,9 +107,36 @@ off while a CRT or a mounted disk image runs.
 | `midi [FILE...]` | Use the C64 as a [synthesizer](#synthesizer), or play MIDI files |
 | `send-raw`, `recv-raw` | Raw bytes to and from the C64 |
 
-Global options: `--port`, `--timeout SECONDS` and `--json`.
+The commands for [disks and tapes](#disks-and-tapes) have their own list. Global
+options: `--port`, `--timeout SECONDS` and `--json`. `kff COMMAND --help` shows all
+options of a command.
 
-### Disk and tape commands
+## Web version
+
+Open <https://www.shinynewthings.net/kungfuflash-rs/>.
+
+Choose a program, a disk or tape image, a [picture](#pictures) or a
+[SID file](#sid-files), and the page shows what it can do with it. Pictures have a
+preview, except NUFLI. The [bass line](#acid-bass-line) has its steps and knobs on
+the page, and the keys on the C64 work too. Your patterns stay in the browser.
+`serve`, `term`, `debug`, `test FILE` and `midi` are only in `kff`.
+
+It uses [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API):
+Chrome, Edge or Opera on a computer. Safari does not support it. Your files stay
+in the browser.
+
+Web Serial rather than WebUSB, because macOS already uses its serial driver for
+the cartridge, which keeps WebUSB out.
+
+To run it locally:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130   # must match Cargo.lock
+./build-web.sh
+python3 -m http.server -d web                      # http://localhost:8000
+```
+
+## Disks and tapes
 
 These need the `ef3usb.prg` helper on the C64. It is not included here; get it
 from the
@@ -119,42 +163,34 @@ starts it.
 `--yes` is required where a floppy gets erased. Existing files are only replaced
 with `--force`.
 
-## A folder as a disk drive
+## Pictures
 
 ```sh
-kff serve ~/c64                 # with the launcher showing
+kff show picture.koa
+kff show photo.jpg              # converted to C64 colours
+kff show *.koa --seconds 10     # slide show, until Ctrl-C
+kff show photo.jpg --fli        # finer colours, black edge at the left
+kff show photo.jpg --save photo.koa     # no cartridge needed
 ```
 
-The C64 then shows BASIC, and `LOAD` and `SAVE` on device 8 use the folder:
+It shows Koala, Art Studio, Doodle, FLI, IFLI, NUFLI, PNG and JPEG files.
+With several, N or SPACE on the C64 shows the next one and P the previous one, while
+`kff` runs. A single picture stays on the screen when `kff` ends.
 
-```basic
-LOAD"$",8
-LOAD"GAME",8
-SAVE"MY PROGRAM",8
-SAVE"@:MY PROGRAM",8
-```
+PNG and JPEG become 160x200 pixels with four colours in each 4x8. `--hires`
+gives 320x200 pixels, but only two colours in each 8x8. `--fli` gives four colours
+in each 4x1. `--save` writes a Koala file (`.koa`), with `--hires` an Art Studio
+file (`.art`), or with `--fli` a FLI Designer file (`.fli`).
 
-The last line replaces a file; without `@:` an existing file is kept. The folder
-shows its PRG and P00 files. `--device 9` leaves device 8 to a real drive.
+FLI and IFLI pictures have new colours on every line. Files from FLI Designer,
+FLI Graph (not packed), Funpaint and Gunpaint work. The video chip cannot show the
+first three characters of each line in this mode, and IFLI flickers a little.
+NUFLI files must have 23042 bytes, as the NUFLI editor saves them.
 
-- Only `LOAD`, `SAVE` and `VERIFY` work, not `OPEN` or drive commands. Programs
-  with their own fast loader do not see the folder.
-- It uses `$CD00-$CFFF`. `SYS 52480` turns it on again after RUN/STOP+RESTORE.
-- After you restart `kff`, use `kff serve --no-load` to keep the C64 as it is.
+Many pictures from the demo scene are programs. Start those with `kff run`.
 
-## Without a cartridge
-
-`acid`, `midi`, `show`, `sid` and `term` also run in the
-[VICE](https://vice-emu.sourceforge.io) emulator:
-
-```sh
-kff acid --vice
-kff sid tune.sid --vice
-kff show photo.jpg --vice=/path/to/x64sc     # if it is not in your PATH
-```
-
-The emulated serial port is slow: a picture takes about 20 seconds, and a SID file
-often more than 10. Closing the window ends `kff`.
+Run `kff reset` to get the launcher back, or `kff show --no-load` for more
+pictures.
 
 ## SID files
 
@@ -186,35 +222,54 @@ The C64 runs the tune itself, so it sounds as it should. Tunes in BASIC or for
 Compute's Sidplayer do not work, nor do tunes that load below `$0400`. Run
 `kff reset` to get the launcher back.
 
-## Pictures
+## Acid bass line
 
 ```sh
-kff show picture.koa
-kff show photo.jpg              # converted to C64 colours
-kff show *.koa --seconds 10     # slide show, until Ctrl-C
-kff show photo.jpg --fli        # finer colours, black edge at the left
-kff show photo.jpg --save photo.koa     # no cartridge needed
+kff acid
+kff acid --pattern "NIGHT BUS"
 ```
 
-It shows Koala, Art Studio, Doodle, FLI, IFLI, NUFLI, PNG and JPEG files.
-With several, N or SPACE
-on the C64 shows the next one and P the previous one, while `kff` runs. A single
-picture stays on the screen when `kff` ends.
+`kff acid` plays a bass line of 16 steps in the style of the TB-303, on one voice
+of the SID and its filter. You change it on the C64 while it plays. Ctrl-C ends it.
 
-PNG and JPEG become 160x200 pixels with four colours in each 4x8. `--hires`
-gives 320x200 pixels, but only two colours in each 8x8. `--fli` gives four colours
-in each 4x1. `--save` writes a Koala file (`.koa`), with `--hires` an Art Studio
-file (`.art`), or with `--fli` a FLI Designer file (`.fli`).
+![The steps and knobs of a bass line on the C64](docs/acid.png)
 
-FLI and IFLI pictures have new colours on every line. Files from FLI Designer,
-FLI Graph (not packed), Funpaint and Gunpaint work. The video chip cannot show the
-first three characters of each line in this mode, and IFLI flickers a little.
-NUFLI files must have 23042 bytes, as the NUFLI editor saves them.
+*Screenshot from the VICE emulator.*
 
-Many pictures from the demo scene are programs. Start those with `kff run`.
+| C64 key | What it does |
+|---|---|
+| Cursor up, down | Choose the steps or a knob |
+| Cursor left, right | Go to another step, or turn the knob |
+| `Z` to `/`, `Q` to `*` | Set the note of the step, as on a piano, and go to the next one |
+| F1, F3 | Octave down, up for the next notes |
+| `A` | Accent: louder, brighter and shorter |
+| `F` | Slide: hold the note and glide to the next one |
+| DEL | Rest |
+| SPACE | Stop, play |
+| F5, F7 | Previous, next pattern, from the end of this one |
+| RETURN | Save the pattern under a new name |
 
-Run `kff reset` to get the launcher back, or `kff show --no-load` for more
-pictures.
+The built-in patterns:
+
+| Pattern | Wave | Tempo | Character |
+|---|---|---|---|
+| `SQUELCH` | Saw | 126 | Full resonance |
+| `RUBBER` | Square | 122 | Short notes with some swing |
+| `NIGHT BUS` | Saw | 130 | Dark, with deep filter sweeps |
+| `ROLLER` | Saw | 135 | Fast, almost one note |
+| `WET FLOOR` | Square | 118 | Many slides, the most swing |
+| `SLOW BURN` | Saw | 105 | Slow, with long sweeps |
+
+MIDI controllers 74, 71, 16, 75 and 17 turn cutoff, resonance, envelope, decay and
+accent. `--input NAME` uses only the inputs with that in their name.
+
+Your patterns are in `kff-patterns.json` in the current folder, or in `--patterns
+FILE`. The built-in ones never change. In the file, `steps` is a text such as
+`A1 A1! A2~ -`: a note with its octave, `!` for an accent, `~` for a slide, and `-`
+for a rest.
+
+The SID filter is not that of a TB-303, and it differs between the 6581 and the
+8580, so the same pattern sounds different on another C64.
 
 ## Synthesizer
 
@@ -271,44 +326,6 @@ lowest part go first, then the other parts and last the drums. Files with few
 parts sound best. Each part gets the built-in sound closest to its instrument,
 or the one of `--sound NAME`. On the C64, SPACE pauses, and N and P change the
 file.
-
-## Acid bass line
-
-```sh
-kff acid
-kff acid --pattern "NIGHT BUS"
-```
-
-`kff acid` plays a bass line of 16 steps in the style of the TB-303, on one voice
-of the SID and its filter. You change it on the C64 while it plays. Ctrl-C ends it.
-
-![The steps and knobs of a bass line on the C64](docs/acid.png)
-
-*Screenshot from the VICE emulator.*
-
-| C64 key | What it does |
-|---|---|
-| Cursor up, down | Choose the steps or a knob |
-| Cursor left, right | Go to another step, or turn the knob |
-| `Z` to `/`, `Q` to `*` | Set the note of the step, as on a piano, and go to the next one |
-| F1, F3 | Octave down, up for the next notes |
-| `A` | Accent: louder, brighter and shorter |
-| `F` | Slide: hold the note and glide to the next one |
-| DEL | Rest |
-| SPACE | Stop, play |
-| F5, F7 | Previous, next pattern, from the end of this one |
-| RETURN | Save the pattern under a new name |
-
-MIDI controllers 74, 71, 16, 75 and 17 turn cutoff, resonance, envelope, decay and
-accent. `--input NAME` uses only the inputs with that in their name.
-
-Your patterns are in `kff-patterns.json` in the current folder, or in `--patterns
-FILE`. The built-in ones never change. In the file, `steps` is a text such as
-`A1 A1! A2~ -`: a note with its octave, `!` for an accent, `~` for a slide, and `-`
-for a rest.
-
-The SID filter is not that of a TB-303, and it differs between the 6581 and the
-8580, so the same pattern sounds different on another C64.
 
 ## Terminal on the C64
 
@@ -368,8 +385,9 @@ while true; do kff term --no-load; sleep 2; done
 ```
 
 `--no-load` connects to the viewer that already runs, also after an earlier
-session. After you update `kff`, copy `term.prg` again. Stop the loop before you use the launcher, because the byte it sends
-makes the launcher wait for a program from USB. Do not run `kff reset` between
+session. After you update `kff`, copy `term.prg` again. Stop the loop before you use
+the launcher, because the byte it sends makes the launcher wait for a program from
+USB. Do not run `kff reset` between
 sessions; it opens the launcher.
 
 ### Keys
@@ -388,15 +406,28 @@ sessions; it opens the launcher.
 | C= with `:` `;` `-` | `{` `}` `_` |
 | SHIFT with `-` `↑` `@` | `\|` `~` `` ` `` |
 
-The C64 program is [`crates/kff-cli/c64/term.s`](crates/kff-cli/c64/term.s).
-The built `term.prg` is part of `kff`; after changing the source or `help.txt`, rebuild it
-and `term-vice.prg` for `--vice` with [cc65](https://cc65.github.io):
+## A folder as a disk drive
 
 ```sh
-cd crates/kff-cli/c64
-cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ term.s -o term.prg && rm term.o
-cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ --asm-define ACIA term.s -o term-vice.prg && rm term.o
+kff serve ~/c64                 # with the launcher showing
 ```
+
+The C64 then shows BASIC, and `LOAD` and `SAVE` on device 8 use the folder:
+
+```basic
+LOAD"$",8
+LOAD"GAME",8
+SAVE"MY PROGRAM",8
+SAVE"@:MY PROGRAM",8
+```
+
+The last line replaces a file; without `@:` an existing file is kept. The folder
+shows its PRG and P00 files. `--device 9` leaves device 8 to a real drive.
+
+- Only `LOAD`, `SAVE` and `VERIFY` work, not `OPEN` or drive commands. Programs
+  with their own fast loader do not see the folder.
+- It uses `$CD00-$CFFF`. `SYS 52480` turns it on again after RUN/STOP+RESTORE.
+- After you restart `kff`, use `kff serve --no-load` to keep the C64 as it is.
 
 ## Debugging your own programs
 
@@ -484,31 +515,6 @@ kff test test.prg
 
 `--timeout` is the longest silence, 10 seconds by default.
 
-## Web version
-
-<https://www.shinynewthings.net/kungfuflash-rs/>
-
-Choose a program, a disk or tape image, a [picture](#pictures) or a
-[SID file](#sid-files), and the page shows what it can do with it. Pictures have a
-preview, except NUFLI. The [bass line](#acid-bass-line) has its steps and knobs on
-the page, and the keys on the C64 work too. Your patterns stay in the browser.
-`serve`, `term`, `debug`, `test FILE` and `midi` are only in `kff`.
-
-It uses [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API):
-Chrome, Edge or Opera on a computer. Safari does not support it. Your files stay
-in the browser.
-
-Web Serial rather than WebUSB, because macOS already uses its serial driver for
-the cartridge, which keeps WebUSB out.
-
-To run it locally:
-
-```sh
-cargo install wasm-bindgen-cli --version 0.2.130   # must match Cargo.lock
-./build-web.sh
-python3 -m http.server -d web                      # http://localhost:8000
-```
-
 ## What is not possible
 
 The firmware only accepts programs over USB. CRT files cannot be sent, and
@@ -521,11 +527,31 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-`crates/kff-core` holds the protocol and file formats with no I/O of its own.
+`crates/kff-core` holds the protocol, the file formats and what `kff` and the web
+page share, with no I/O of its own.
 `crates/kff-cli` adds the serial port and `crates/kff-web` the browser bindings.
 
-## Credits and license
+The programs for the C64 are in [`crates/kff-cli/c64`](crates/kff-cli/c64), as source
+and built. After a change, rebuild them with [cc65](https://cc65.github.io); each
+file has its command at the top. For `term.s` or `help.txt`, also rebuild the one for
+`--vice`:
+
+```sh
+cd crates/kff-cli/c64
+cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ term.s -o term.prg && rm term.o
+cl65 -t c64 -C c64-asm.cfg -u __EXEHDR__ --asm-define ACIA term.s -o term-vice.prg && rm term.o
+```
+
+## Credits
 
 The protocol comes from [Kung Fu Flash](https://codeberg.org/KimJorgensen/KungFuFlash)
 by Kim Jørgensen, EasyFlash 3 by Thomas Giesel (skoe) and EasyFlash 3 USB
-Utilities by Tom-Cat. Licensed under [zlib](LICENSE).
+Utilities by Tom-Cat. This is an independent implementation, not a copy of their
+code.
+
+## License
+
+Copyright (c) 2026 Erik Lindberg. Licensed under the [zlib license](LICENSE): you
+may use, change and share it, also commercially. Do not claim that you wrote the
+original, mark changed versions as changed, and keep the license text with the
+source. There is no warranty.
