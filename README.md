@@ -70,6 +70,10 @@ off while a CRT or a mounted disk image runs.
 | `dir IMAGE` | List and check an image |
 | `reset` | Restart the cartridge into its launcher |
 | `monitor` | Two-way serial console (`--hex`, `--petscii`, `--log`, `--duration`) |
+| `serve [DIR]` | Use a folder as a [disk drive](#a-folder-as-a-disk-drive) |
+| `debug [FILE]` | [Debug](#debugger) a program: memory, registers, breakpoints, screenshots |
+| `test FILE` | Run a [test program](#tests-on-the-c64) and report its result |
+| `sid FILE...` | Play [SID files](#sid-files) |
 | `send-raw`, `recv-raw` | Raw bytes to and from the C64 |
 
 Global options: `--port`, `--timeout SECONDS` and `--json`.
@@ -96,10 +100,56 @@ starts it.
 | `read-disk OUT.d64` | Read a floppy into an image |
 | `format --yes` | Turbo format a 1541 floppy |
 | `tap-write FILE`, `tap-read OUT` | Write and read tapes |
-| `test` | Test the USB link |
+| `test` | Test the USB link (without a file) |
 
 `--yes` is required where a floppy gets erased. Existing files are only replaced
 with `--force`.
+
+## A folder as a disk drive
+
+```sh
+kff serve ~/c64                 # with the launcher showing
+```
+
+The C64 then shows BASIC, and `LOAD` and `SAVE` on device 8 use the folder:
+
+```basic
+LOAD"$",8
+LOAD"GAME",8
+SAVE"MY PROGRAM",8
+SAVE"@:MY PROGRAM",8
+```
+
+The last line replaces a file; without `@:` an existing file is kept. The folder
+shows its PRG and P00 files. `--device 9` leaves device 8 to a real drive.
+
+- Only `LOAD`, `SAVE` and `VERIFY` work, not `OPEN` or drive commands. Programs
+  with their own fast loader do not see the folder.
+- It uses `$CD00-$CFFF`. `SYS 52480` turns it on again after RUN/STOP+RESTORE.
+- After you restart `kff`, use `kff serve --no-load` to keep the C64 as it is.
+
+## SID files
+
+```sh
+kff sid tune.sid --song 2
+kff sid *.sid --seconds 120     # each for two minutes; the last one plays on
+```
+
+While it plays, type a command and press Enter:
+
+| Command | What it does |
+|---|---|
+| Enter or `n` | Next song in the file, then the next file |
+| `p` | Previous song |
+| a number | That song |
+| `q` | Quit; the music plays on |
+
+On the C64, the N and P keys do the same, except in tunes that take over the
+interrupts (RSID).
+
+The C64 runs the tune itself, so it sounds as it should. Tunes in BASIC or for
+Compute's Sidplayer do not work, nor do tunes that load below `$0400`. Run
+`kff reset` to get the launcher back.
 
 ## Terminal on the C64
 
@@ -229,6 +279,53 @@ kff run debug.prg --watch --monitor --petscii
 It resets the C64 first, and again each time the file changes. After an error it
 waits for the next change. `--duration` limits the whole session. USB must be
 active, so it cannot restart a C64 that runs a CRT or a mounted disk image.
+
+### Debugger
+
+```sh
+kff debug game.prg              # loads it; `g` runs it
+```
+
+| Command | What it does |
+|---|---|
+| `g [ADDR]`, `stop` | Go on (or start at an address), stop |
+| `s` | Run one instruction; calls into ROM count as one |
+| `b [ADDR]`, `del ADDR` | Set or list breakpoints, remove one |
+| `wait [SECONDS]` | Wait until the program stops |
+| `r [REG=VALUE...]` | Show or change registers |
+| `m ADDR [END]`, `w ADDR BYTE...` | Show and write memory |
+| `save FILE ADDR END` | Write memory to a PRG file |
+| `shot FILE.png` | Save a picture of the screen |
+| `q` | Quit; the program goes on |
+
+Addresses and bytes are hexadecimal. Commands come from stdin, so a script works
+too, and ends at the first error:
+
+```sh
+printf 'b 0810\ng\nwait\nshot screen.png\n' | kff debug game.prg
+```
+
+A `BRK` in the program and the RESTORE key also stop it. `--no-load` connects
+again to a C64 that already runs the debugger.
+
+- It uses `$CE00-$CFFF` and the KERNAL's interrupt vectors. A program that
+  replaces those, or switches the KERNAL off, can only be stopped if it leaves
+  the BRK or RESTORE vector alone.
+- Breakpoints work in RAM only.
+- Bytes from the computer go to the debugger, not to the program.
+- Pictures show sprites and all display modes, but no raster effects.
+
+### Tests on the C64
+
+`kff test` resets the C64, runs a program and shows what it sends. The program
+ends with a 0 and its result: 0 is a pass, and anything else makes `kff` fail.
+See [`examples/test.s`](examples/test.s).
+
+```sh
+kff test test.prg
+```
+
+`--timeout` is the longest silence, 10 seconds by default.
 
 ## Web version
 

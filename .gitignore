@@ -7,3 +7,6 @@
 *.tap
 !crates/kff-cli/c64/term.prg
 !crates/kff-cli/c64/term-vice.prg
+!crates/kff-cli/c64/serve.prg
+!crates/kff-cli/c64/debug.prg
+!crates/kff-cli/c64/sid.prg

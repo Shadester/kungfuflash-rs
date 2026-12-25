@@ -3,8 +3,12 @@
 //! Data goes to stdout, progress and messages to stderr, and nothing prompts,
 //! so scripts and agents can use every command.
 
+mod debug;
 mod font;
 mod port;
+mod screenshot;
+mod serve;
+mod sid;
 mod term;
 mod vice;
 mod watch;
@@ -105,6 +109,41 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
+    /// Use a folder as a disk drive: LOAD and SAVE on the C64 (PRG and P00)
+    Serve {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Device number on the C64
+        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(8..=30))]
+        device: u8,
+        /// The C64 side is already running, for example after a disconnect
+        #[arg(long, conflicts_with = "device")]
+        no_load: bool,
+    },
+    /// Debug a program: memory, registers, breakpoints, screenshots.
+    /// Commands come from stdin; `h` lists them
+    Debug {
+        /// Program to load [default: only BASIC]
+        file: Option<PathBuf>,
+        /// Program inside an image [default: the first one]
+        #[arg(long)]
+        entry: Option<String>,
+        /// The C64 side is already running; keep the program that runs there
+        #[arg(long, conflicts_with_all = ["file", "entry"])]
+        no_load: bool,
+    },
+    /// Play SID files on the C64. Enter or n: next song, p: previous, a number:
+    /// that song, q: quit, and the music plays on
+    Sid {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Song to start with, with one file [default: the one the file names]
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
+        song: Option<u16>,
+        /// With several files, go to the next one after this long
+        #[arg(long, default_value_t = 180)]
+        seconds: u64,
+    },
     /// Two-way serial console: stdin to the C64, C64 to stdout
     Monitor {
         #[command(flatten)]
@@ -183,8 +222,10 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// [helper] Test the USB connection (restart the C64 afterwards)
-    Test,
+    /// Reset the C64, run a test program and report its result; see
+    /// examples/test.s. [helper] Without a file, test the USB connection
+    /// (restart the C64 afterwards)
+    Test { file: Option<PathBuf> },
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>> {
@@ -361,12 +402,7 @@ fn run_watched(
         watch.mark_used();
         let result = (|| {
             let program = formats::load_program(&file_name(file), &read_file(file)?, entry)?;
-            let path = port::find(cli.port.as_deref())?;
-            // A pseudo terminal has no cartridge to restart.
-            if cli.baud != 0 {
-                port::reset(&path)?;
-            }
-            let mut port = Serial::open_retry(&path, cli.baud)?;
+            let mut port = open_reset(cli)?;
             block_on(launcher::send_prg(
                 &mut port,
                 &program,
@@ -397,6 +433,123 @@ fn run_watched(
             return result;
         }
         eprintln!("{} changed", file.display());
+    }
+}
+
+/// Restarts the C64 into the launcher and connects again. A pseudo terminal
+/// has no cartridge to restart.
+fn open_reset(cli: &Cli) -> Result<Serial> {
+    let path = port::find(cli.port.as_deref())?;
+    if cli.baud != 0 {
+        port::reset(&path)?;
+    }
+    Serial::open_retry(&path, cli.baud)
+}
+
+/// Shows what a test program sends, until 0 and its result. Returns the text.
+fn test_result<P: Port>(port: &mut P, timeout: Duration, out: &mut dyn Write) -> Result<String> {
+    let mut text = Vec::new();
+    loop {
+        match block_on(port.read_byte(Some(timeout), "result"))? {
+            0 => break,
+            b => {
+                let b = if b == b'\r' { b'\n' } else { b };
+                text.push(b);
+                out.write_all(&[b])
+                    .and_then(|()| out.flush())
+                    .map_err(|e| Error::Io(e.to_string()))?;
+            }
+        }
+    }
+    match block_on(port.read_byte(Some(timeout), "result"))? {
+        0 => Ok(String::from_utf8_lossy(&text).into_owned()),
+        n => Err(Error::Protocol(format!("the test failed with result {n}"))),
+    }
+}
+
+/// Plays tunes until `q`, or until nothing can change any more: stdin has ended
+/// and the last file plays.
+fn play(
+    cli: &Cli,
+    tunes: &[sid::Tune],
+    song: u16,
+    each: Duration,
+    timeout: Duration,
+) -> Result<()> {
+    let player = formats::load_program("sid.prg", sid::PLAYER, None)?;
+    let (sender, input) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(|l| l.ok()) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    if std::io::stdin().is_terminal() {
+        eprintln!("{}", sid::CONTROLS);
+    }
+
+    let mut port = Serial::open(&port::find(cli.port.as_deref())?, cli.baud)?;
+    let mut loaded = false;
+    let mut at = (0, song);
+    loop {
+        let tune = &tunes[at.0];
+        if !loaded {
+            block_on(launcher::send_prg(
+                &mut port,
+                &player,
+                timeout,
+                &mut progress(),
+            ))?;
+        }
+        tune.send(&mut port, at.1, timeout)?;
+        let [title, author, released] = &tune.text;
+        eprintln!(
+            "{title} / {author} / {released} (song {} of {})",
+            at.1, tune.songs
+        );
+
+        let end = tunes.get(at.0 + 1).map(|_| Instant::now() + each);
+        let mut ended = false;
+        at = loop {
+            if passed(end) {
+                break (at.0 + 1, tunes[at.0 + 1].start);
+            }
+            if ended && end.is_none() {
+                return Ok(());
+            }
+            let mut line = None;
+            let mut key = [0];
+            if block_on(port.read(&mut key, Some(Duration::from_millis(50))))? > 0 {
+                line = match key[0] {
+                    b'N' => Some("n".to_string()),
+                    b'P' => Some("p".to_string()),
+                    _ => None,
+                };
+            }
+            if line.is_none() {
+                match input.try_recv() {
+                    Ok(typed) => line = Some(typed),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => ended = true,
+                }
+            }
+            match line {
+                Some(line) if line.trim() == "q" => return Ok(()),
+                Some(line) => match sid::choose(tunes, at, &line) {
+                    Ok(next) => break next,
+                    Err(why) => eprintln!("{why}"),
+                },
+                None => {}
+            }
+        };
+        loaded = tune.returns();
+        if loaded {
+            block_on(port.write_all(&[0], Some(timeout)))?;
+        } else {
+            drop(port);
+            port = open_reset(cli)?;
+        }
     }
 }
 
@@ -521,6 +674,90 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             }
             term::run(&mut port, command, columns, theme, *no_load, timeout)?;
             json!({})
+        }
+        Command::Serve {
+            dir,
+            device,
+            no_load,
+        } => {
+            fs::read_dir(dir)
+                .map_err(|e| Error::Io(format!("cannot read {}: {e}", dir.display())))?;
+            let mut port = open()?;
+            if !no_load {
+                let resident = serve::resident(*device);
+                let program = formats::load_program("serve.prg", &resident, None)?;
+                block_on(launcher::send_prg(
+                    &mut port,
+                    &program,
+                    timeout,
+                    &mut report,
+                ))?;
+            }
+            eprintln!("serving {}; Ctrl-C ends this", dir.display());
+            if !no_load {
+                eprintln!("on the C64: LOAD\"$\",{device} or LOAD\"NAME\",{device}");
+            }
+            serve::run(&mut port, dir)?;
+            json!({})
+        }
+        Command::Debug {
+            file,
+            entry,
+            no_load,
+        } => {
+            let program = file
+                .as_ref()
+                .map(|f| formats::load_program(&file_name(f), &read_file(f)?, entry.as_deref()))
+                .transpose()?;
+            let mut port = open()?;
+            if !no_load {
+                let resident = formats::load_program("debug.prg", debug::RESIDENT, None)?;
+                block_on(launcher::send_prg(
+                    &mut port,
+                    &resident,
+                    timeout,
+                    &mut report,
+                ))?;
+            }
+            let mut debugger = debug::Debugger::new(&mut port, timeout);
+            if !no_load {
+                debugger.greet()?;
+            }
+            if let Some(program) = &program {
+                debugger.load(program)?;
+                eprintln!("loaded; `g` runs it, `h` lists the commands");
+            } else {
+                eprintln!("connected; `h` lists the commands");
+            }
+            debugger.session()?;
+            return Ok(None);
+        }
+        Command::Sid {
+            files,
+            song,
+            seconds,
+        } => {
+            if song.is_some() && files.len() > 1 {
+                return Err(Error::Format("--song needs a single file".into()));
+            }
+            let tunes = files
+                .iter()
+                .map(|f| {
+                    let tune = sid::Tune::parse(&read_file(f)?)
+                        .map_err(|e| Error::Format(format!("{}: {e}", f.display())))?;
+                    match song {
+                        Some(n) if *n > tune.songs => Err(Error::Format(format!(
+                            "{} has {} songs",
+                            f.display(),
+                            tune.songs
+                        ))),
+                        _ => Ok(tune),
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let first = song.unwrap_or(tunes[0].start);
+            play(cli, &tunes, first, Duration::from_secs(*seconds), timeout)?;
+            json!({"files": files.len()})
         }
         Command::Monitor { options } => {
             let mut port = open()?;
@@ -687,7 +924,24 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             write_file(output, &tap)?;
             json!({"file": output.display().to_string(), "bytes": tap.len()})
         }
-        Command::Test => {
+        Command::Test { file: Some(file) } => {
+            let program = formats::load_program(&file_name(file), &read_file(file)?, None)?;
+            let mut port = open_reset(cli)?;
+            block_on(launcher::send_prg(
+                &mut port,
+                &program,
+                timeout,
+                &mut report,
+            ))?;
+            let output = if cli.json {
+                test_result(&mut port, timeout, &mut std::io::stderr())?
+            } else {
+                test_result(&mut port, timeout, &mut std::io::stdout())?
+            };
+            eprintln!("passed");
+            json!({"output": output})
+        }
+        Command::Test { file: None } => {
             block_on(helper::test(&mut open()?, timeout, &mut report))?;
             eprintln!("the link works; restart the C64");
             json!({})

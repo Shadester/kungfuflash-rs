@@ -29,7 +29,7 @@ pub fn extension(file_name: &str) -> String {
         .map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }
 
-fn is_p00(ext: &str) -> bool {
+pub fn is_p00(ext: &str) -> bool {
     ext.len() == 3 && ext.starts_with('p') && ext[1..].bytes().all(|b| b.is_ascii_digit())
 }
 

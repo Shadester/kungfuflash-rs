@@ -1,0 +1,290 @@
+//! `kff sid`: SID files, played by the C64 itself. The file holds the 6502
+//! code of the tune; `c64/sid.s` receives and calls it.
+
+use crate::port::block_on;
+use kff_core::{Error, Port, Result};
+use std::time::Duration;
+
+pub const PLAYER: &[u8] = include_bytes!("../c64/sid.prg");
+/// The parameters at the start of the player: JMP init, JMP play, song, $01,
+/// mode, interrupt mask.
+const PARAMETERS: u16 = 0x0334;
+const SCREEN: u16 = 0x0400;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mode {
+    Frame = 0,
+    Timer = 1,
+    /// The tune sets up interrupts and does not return to the player.
+    Interrupts = 0x80,
+}
+
+#[derive(Debug)]
+pub struct Tune {
+    init: u16,
+    play: u16,
+    load: u16,
+    data: Vec<u8>,
+    speed: u32,
+    rsid: bool,
+    pub songs: u16,
+    pub start: u16,
+    /// Title, author and release.
+    pub text: [String; 3],
+}
+
+impl Tune {
+    pub fn parse(file: &[u8]) -> Result<Tune> {
+        let bad = |why: &str| Error::Format(format!("cannot play this SID file: {why}"));
+        let rsid = file.starts_with(b"RSID");
+        if file.len() < 0x76 || !(rsid || file.starts_with(b"PSID")) {
+            return Err(bad("not a PSID or RSID file"));
+        }
+        let word = |at: usize| u16::from_be_bytes([file[at], file[at + 1]]);
+        let mut data = file
+            .get(usize::from(word(6))..)
+            .ok_or_else(|| bad("no data"))?;
+        if word(4) >= 2 && file.len() >= 0x78 {
+            let flags = word(0x76);
+            if flags & 1 != 0 {
+                return Err(bad("it needs Compute's Sidplayer"));
+            }
+            if rsid && flags & 2 != 0 {
+                return Err(bad("it is a BASIC program"));
+            }
+        }
+        let mut load = word(8);
+        if load == 0 {
+            let (address, rest) = data
+                .split_first_chunk::<2>()
+                .ok_or_else(|| bad("no data"))?;
+            load = u16::from_le_bytes(*address);
+            data = rest;
+        }
+        if data.is_empty() || load < SCREEN || usize::from(load) + data.len() > 0x10000 {
+            return Err(bad("its data does not fit in memory"));
+        }
+        let songs = word(0xe).max(1);
+        let text = |at: usize| {
+            file[at..at + 32]
+                .iter()
+                .take_while(|&&b| b != 0)
+                .map(|&b| char::from(b)) // Latin-1
+                .collect()
+        };
+        Ok(Tune {
+            init: if word(0xa) == 0 { load } else { word(0xa) },
+            play: word(0xc),
+            load,
+            data: data.to_vec(),
+            speed: u32::from_be_bytes([file[0x12], file[0x13], file[0x14], file[0x15]]),
+            rsid,
+            songs,
+            start: word(0x10).clamp(1, songs),
+            text: [text(0x16), text(0x36), text(0x56)],
+        })
+    }
+
+    fn mode(&self, song: u16) -> Mode {
+        if self.rsid || self.play == 0 {
+            Mode::Interrupts
+        } else if self.speed >> (song - 1).min(31) & 1 != 0 {
+            Mode::Timer
+        } else {
+            Mode::Frame
+        }
+    }
+
+    /// Whether another tune can follow without a reset.
+    pub fn returns(&self) -> bool {
+        self.mode(1) != Mode::Interrupts
+    }
+
+    /// $01 for the tune: hides the ROMs that cover its data.
+    fn bank(&self) -> u8 {
+        let under_io = |a: u16| (0xd000..0xe000).contains(&a);
+        let last = usize::from(self.load) + self.data.len() - 1;
+        match last {
+            _ if self.rsid => 0x37,
+            _ if under_io(self.init) || under_io(self.play) => 0x34,
+            0..0xa000 => 0x37,
+            0xa000..0xd000 => 0x36,
+            _ => 0x35,
+        }
+    }
+
+    /// What the player receives for a song, counted from 1.
+    fn records(&self, song: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut store = |address: u16, data: &[u8]| {
+            for (i, part) in data.chunks(255).enumerate() {
+                out.push(part.len() as u8);
+                out.extend_from_slice(&(address + 255 * i as u16).to_le_bytes());
+                out.extend_from_slice(part);
+            }
+        };
+        if self.load >= SCREEN + 1000 {
+            let count = format!("SONG {song} OF {}", self.songs);
+            let [title, author, released] = &self.text;
+            // The keys need the player, and somebody to answer them.
+            let keys = if self.returns() {
+                [
+                    "N: NEXT SONG    P: PREVIOUS SONG",
+                    "WHILE KFF RUNS ON THE COMPUTER",
+                ]
+            } else {
+                ["", ""]
+            };
+            let lines = [title, author, released, &count, keys[0], keys[1]];
+            for (row, text) in [1, 3, 5, 7, 22, 23].into_iter().zip(lines) {
+                store(SCREEN + 40 * row, &screen_codes(text));
+            }
+        }
+        store(self.load, &self.data);
+        let mode = self.mode(song);
+        let [init_low, init_high] = self.init.to_le_bytes();
+        let [play_low, play_high] = self.play.to_le_bytes();
+        let mask = if mode == Mode::Interrupts { 0x81 } else { 0x7f };
+        store(
+            PARAMETERS,
+            &[
+                0x4c,
+                init_low,
+                init_high,
+                0x4c,
+                play_low,
+                play_high,
+                (song - 1) as u8,
+                self.bank(),
+                mode as u8,
+                mask,
+            ],
+        );
+        out.push(0);
+        out
+    }
+
+    /// Sends the tune to the player, which starts it.
+    pub fn send<P: Port>(&self, port: &mut P, song: u16, timeout: Duration) -> Result<()> {
+        let timeout = Some(timeout);
+        loop {
+            match block_on(port.read_byte(timeout, "answer from the SID player"))? {
+                b'R' => return block_on(port.write_all(&self.records(song), timeout)),
+                b'N' | b'P' => {} // a key, just before it stopped
+                b => {
+                    return Err(Error::Protocol(format!(
+                        "unexpected answer {b:#04x} from the SID player"
+                    )))
+                }
+            }
+        }
+    }
+}
+
+/// The file and song to play after the command `line`, or why there is none.
+pub fn choose(
+    tunes: &[Tune],
+    (file, song): (usize, u16),
+    line: &str,
+) -> std::result::Result<(usize, u16), String> {
+    match line.trim() {
+        "" | "n" if song < tunes[file].songs => Ok((file, song + 1)),
+        "" | "n" => match tunes.get(file + 1) {
+            Some(next) => Ok((file + 1, next.start)),
+            None => Err("this is the last song".into()),
+        },
+        "p" if song > 1 => Ok((file, song - 1)),
+        "p" if file > 0 => Ok((file - 1, tunes[file - 1].start)),
+        "p" => Err("this is the first song".into()),
+        number => match number.parse() {
+            Ok(n) if (1..=tunes[file].songs).contains(&n) => Ok((file, n)),
+            Ok(_) => Err(format!("the songs are 1 to {}", tunes[file].songs)),
+            Err(_) => Err(CONTROLS.into()),
+        },
+    }
+}
+
+pub const CONTROLS: &str = "Enter or n: next song, p: previous, a number: that song, q: quit";
+
+fn screen_codes(text: &str) -> [u8; 40] {
+    let mut line = [b' '; 40];
+    for (out, c) in line.iter_mut().zip(text.chars()) {
+        *out = match c.to_ascii_uppercase() {
+            c @ ' '..='?' => c as u8,
+            c @ '@'..='Z' => c as u8 - 0x40,
+            _ => b'?',
+        };
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(magic: &[u8], load: u16, play: u16, speed: u32, data: &[u8]) -> Vec<u8> {
+        let mut f = magic.to_vec();
+        for word in [2, 0x7c, 0, load, play, 3, 2] {
+            f.extend_from_slice(&u16::to_be_bytes(word));
+        }
+        f.extend_from_slice(&speed.to_be_bytes());
+        f.resize(0x7c, 0);
+        f[0x16..0x1a].copy_from_slice(b"Tune");
+        f.extend_from_slice(&load.to_le_bytes());
+        f.extend_from_slice(data);
+        f
+    }
+
+    #[test]
+    fn tune_becomes_records() {
+        let tune = Tune::parse(&file(b"PSID", 0x1000, 0x1003, 2, &[7; 300])).unwrap();
+        assert_eq!((tune.songs, tune.start), (3, 2));
+        assert_eq!(tune.mode(1), Mode::Frame);
+        assert_eq!(tune.mode(2), Mode::Timer);
+        let sent = tune.records(2);
+        assert_eq!(sent[..7], [40, 0x28, 0x04, 20, 21, 14, 5]);
+        let data = &sent[6 * 43..];
+        assert_eq!(data[..4], [255, 0x00, 0x10, 7]);
+        assert_eq!(data[258..262], [45, 0xff, 0x10, 7]);
+        assert_eq!(
+            data[258 + 48..],
+            [10, 0x34, 0x03, 0x4c, 0, 0x10, 0x4c, 3, 0x10, 1, 0x37, 1, 0x7f, 0]
+        );
+    }
+
+    #[test]
+    fn choosing_songs() {
+        let tune = || Tune::parse(&file(b"PSID", 0x1000, 0x1003, 0, &[7])).unwrap();
+        let tunes = [tune(), tune()]; // three songs each, starting with 2
+        let choose = |at, line| choose(&tunes, at, line).ok();
+        assert_eq!(choose((0, 2), ""), Some((0, 3)));
+        assert_eq!(choose((0, 3), "n"), Some((1, 2)));
+        assert_eq!(choose((1, 3), "n"), None);
+        assert_eq!(choose((1, 1), "p"), Some((0, 2)));
+        assert_eq!(choose((0, 1), "p"), None);
+        assert_eq!(choose((1, 2), "1"), Some((1, 1)));
+        assert_eq!(choose((1, 2), "4"), None);
+        assert_eq!(choose((1, 2), "0"), None);
+        assert_eq!(choose((1, 2), "x"), None);
+    }
+
+    #[test]
+    fn memory_and_interrupts() {
+        let bank = |load, magic| {
+            Tune::parse(&file(magic, load, 0x1003, 0, &[0; 16]))
+                .unwrap()
+                .bank()
+        };
+        assert_eq!(bank(0x1000, b"PSID"), 0x37);
+        assert_eq!(bank(0xa000, b"PSID"), 0x36);
+        assert_eq!(bank(0xe000, b"PSID"), 0x35);
+        assert_eq!(bank(0xd000, b"PSID"), 0x34);
+        assert_eq!(bank(0xa000, b"RSID"), 0x37);
+        assert!(!Tune::parse(&file(b"RSID", 0x1000, 0, 0, &[0]))
+            .unwrap()
+            .returns());
+        assert!(Tune::parse(&file(b"PSID", 0xfff8, 0, 0, &[0; 16])).is_err());
+        assert!(Tune::parse(&file(b"PSID", 0x0200, 0, 0, &[0; 16])).is_err());
+        assert!(Tune::parse(b"PSID").is_err());
+    }
+}

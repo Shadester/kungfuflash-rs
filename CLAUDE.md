@@ -12,6 +12,9 @@ kff run prog.prg --monitor --petscii --duration 10
 ```
 
 - Always give `monitor`, `run --monitor` and `run --watch` a `--duration`, or they never end.
+- `kff test prog.prg` resets, runs a test and exits 1 if it fails (`examples/test.s`).
+- `kff debug prog.prg` takes commands on stdin; `shot FILE.png` shows you the screen.
+- `serve` never ends.
 - `--json` puts `{"ok":…}` on stdout. Messages and progress go to stderr.
 - A launcher timeout means the C64 is not showing the launcher: `kff reset`.
 - `write-disk --yes` and `format --yes` destroy a real floppy. Ask the user first.
@@ -79,6 +82,21 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   with `--asm-define ACIA`. The emulated chip drops bytes at high rates, which
   is why that build uses 4800 baud.
 
+## `serve`, `debug` and `sid`
+
+- Each is a C64 program in `c64/` and a module in `src/` with the same name. The
+  protocol is at the top of the `.s` file; change both sides together.
+- `serve.s` hooks the KERNAL LOAD and SAVE vectors. The device number is byte 3 of
+  the resident part, which `serve::resident()` changes. Host messages have at
+  most 40 characters.
+- `debug.s` only stops the program and copies memory; registers are memory at
+  `$CE03`. Breakpoints and steps are in `debug.rs`: a BRK is in memory only while
+  the program runs, and a step is a BRK at the next instruction.
+- `sid.s` runs in the tape buffer, with a second part at `$02a7`. The tune's own
+  code runs on the C64.
+- To test in VICE, build with `--asm-define ACIA` (see `usb.inc`) and connect the
+  emulated 6551 like `vice.rs` does. There is no `--vice` for these.
+
 ## Working on the code
 
 ```sh
@@ -97,7 +115,7 @@ cargo fmt --all
 - Data from disk images and from the C64 is untrusted: check bounds, and keep
   file names through `petscii::safe_file_name`.
 - Rebuild `term.prg` and `term-vice.prg` in `crates/kff-cli/c64` after editing
-  `term.s` (see README).
+  `term.s` (see README). The other `.s` files have their command at the top.
 - CI runs on Linux, macOS and Windows. COM ports are not files, and Windows does
   not report the cartridge's product name (see `port.rs`).
 - Release: set the version in `Cargo.toml`, then push a `vX.Y.Z` tag.
