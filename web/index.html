@@ -72,8 +72,8 @@
         and the bass line do that themselves after one another.</p>
     </section>
 
-    <section>
-      <h2>Acid bass line</h2>
+    <details id="acid">
+      <summary>Acid bass line</summary>
       <div class="row">
         <button id="acid-start" data-needs="port">Start on the C64</button>
         <button id="acid-stop" hidden>Stop</button>
@@ -87,10 +87,10 @@
       <div class="knobs" id="acid-knobs"></div>
       <p class="hint">Change it here or on the C64 while it plays. Your own patterns
         stay in this browser.</p>
-    </section>
+    </details>
 
-    <section>
-      <h2>Monitor</h2>
+    <details id="monitor">
+      <summary>Monitor</summary>
       <pre id="output" tabindex="0" aria-label="Data from the C64"></pre>
       <form id="send" class="row">
         <input type="text" id="input" autocomplete="off" aria-label="Text to send">
@@ -107,7 +107,7 @@
         <button id="save-log">Save log</button>
         <button id="clear">Clear</button>
       </div>
-    </section>
+    </details>
 
     <details>
       <summary>Disk and tape tools</summary>

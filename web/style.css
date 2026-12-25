@@ -27,6 +27,7 @@ section, details {
   border-radius: .5rem;
 }
 summary { cursor: pointer; font-weight: 600; }
+details[open] > summary { margin-bottom: .75rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .5rem 0; }
 button, select, input[type="text"] { font: inherit; padding: .3rem .8rem; }
 progress { width: 100%; accent-color: var(--accent); }

@@ -77,6 +77,7 @@ function receive(bytes) {
     if (key === "P") changeSong(-1);
     return;
   }
+  if (!log.length) $("monitor").open = true;
   log.push(bytes);
   logSize += bytes.length;
   while (logSize > LOG_LIMIT && log.length > 1) logSize -= log.shift().length;
