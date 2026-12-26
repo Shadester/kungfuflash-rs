@@ -123,6 +123,11 @@ command <-> pty <-> vt100 crate -> render() -> diff() -> USB -> term.s pokes mem
   `debug-vice.prg`, `midi-vice.prg`, `serve-vice.prg` and `sid-vice.prg` with the `.prg`. To test the others in VICE, build with
   `--asm-define ACIA` (see `usb.inc`) and connect the 6551 like `vice.rs` does.
 
+## Keyboard overlays
+
+`docs/keycard.py` draws the printable overlays: one for `term`, one for `acid` and `midi`. After
+a change to their keys, change the labels there and run it.
+
 ## Working on the code
 
 ```sh

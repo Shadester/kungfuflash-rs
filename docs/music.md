@@ -5,6 +5,12 @@
 The C64 can play [SID files](#sid-files), an [acid bass line](#acid-bass-line) that you
 change while it plays, and music from [MIDI](#synthesizer).
 
+Print the keyboard overlay for `kff acid` and `kff midi`
+([A4](keycard-music-a4.pdf) or [US Letter](keycard-music-letter.pdf)) at 100 %,
+cut out the keys and tape the two parts together.
+
+![Keyboard overlay for acid and MIDI](keycard-music.png)
+
 ## SID files
 
 ```sh
