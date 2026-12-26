@@ -2,7 +2,8 @@
 ; buffer and in the free memory at $02a7 and $0200, so a tune can use everything from
 ; $0400 on.
 ;
-; C64 to host: "R" when ready for a tune, "N" or "P" when that key is pressed.
+; C64 to host: "R" when ready for a tune, "N", "P", "F" (F7) or "B" (F5) when
+; that key is pressed.
 ; Host to C64: records of length, address, data, also to set the parameters
 ; below; length 0 starts the tune. A byte while it plays asks for the next one.
 ;
@@ -130,6 +131,7 @@ again:  lda USB_DATA
         jmp receive
 
 last:   .byte 0
+
 .assert * <= $0400, error, "too long"
 .reloc
         .res $0400-RESIDENT-(*-image)
@@ -149,19 +151,16 @@ put:    if_sendable :+          ; sends X
 ; Report a key once when it goes down. Called after each call of the tune.
 keys:   lda #$37
         sta PORT
-        ldx #'N' & $7f
-        lda #$ef
+        ldy #4                  ; try each key in the table, N first
+scan:   lda columns-1,y
         sta $dc00
         lda $dc01
-        bpl :+
-        ldx #'P' & $7f
-        lda #$df
-        sta $dc00
-        lda $dc01
-        and #2
-        beq :+
-        ldx #0
-:       cpx held
+        and bits-1,y
+        beq found
+        dey
+        bne scan
+found:  ldx names,y             ; 0 if none is down
+        cpx held
         beq :+
         stx held
         txa
@@ -209,6 +208,10 @@ zero:   lda $02a6               ; 1 for PAL: the clock counts 50 Hz, not 60
         dex
         bpl :-
         rts
+; F5, F7, P and N: the column, the bit in it, and what to report.
+columns: .byte $fe, $fe, $df, $ef
+bits:    .byte $40, $08, $02, $80
+names:   .byte 0, 'B' & $7f, 'F' & $7f, 'P' & $7f, 'N' & $7f
 .assert * <= $0259, error, "too long"
 .reloc
 clock_end:

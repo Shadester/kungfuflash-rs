@@ -36,6 +36,8 @@ pub struct Tune {
     pub start: u16,
     /// Title, author and release.
     pub text: [String; 3],
+    /// Its number and the count in a playlist of several, for the screen.
+    pub place: Option<(usize, usize)>,
 }
 
 impl Tune {
@@ -88,6 +90,7 @@ impl Tune {
             songs,
             start: word(0x10).clamp(1, songs),
             text: [text(0x16), text(0x36), text(0x56)],
+            place: None,
         })
     }
 
@@ -145,6 +148,14 @@ impl Tune {
             for (row, text) in [1, 3, 5, 7, 22, 23].into_iter().zip(lines) {
                 store(SCREEN + 40 * row, &screen_codes(text));
             }
+            if let Some((number, of)) = self.place {
+                let place = format!("TUNE {number} OF {of}");
+                store(SCREEN + 40 * 11, &screen_codes(&place));
+                if self.returns() {
+                    let keys = "F5: PREVIOUS TUNE    F7: NEXT TUNE";
+                    store(SCREEN + 40 * 21, &screen_codes(keys));
+                }
+            }
         }
         // A tune that shares the screen, or never returns, gets no time.
         let time = self.load >= SCREEN + 1000 && self.returns() && self.tidy;
@@ -187,7 +198,7 @@ impl Tune {
                 .await?
             {
                 b'R' => return port.write_all(&self.records(song), timeout).await,
-                b'N' | b'P' => {} // a key, just before it stopped
+                b'N' | b'P' | b'F' | b'B' => {} // a key, just before it stopped
                 b => {
                     return Err(Error::Protocol(format!(
                         "unexpected answer {b:#04x} from the SID player"
@@ -213,6 +224,12 @@ pub fn choose(
         "p" if song > 1 => Ok((file, song - 1)),
         "p" if file > 0 => Ok((file - 1, tunes[file - 1].start)),
         "p" => Err("this is the first song".into()),
+        "f" => match tunes.get(file + 1) {
+            Some(next) => Ok((file + 1, next.start)),
+            None => Err("this is the last file".into()),
+        },
+        "b" if file > 0 => Ok((file - 1, tunes[file - 1].start)),
+        "b" => Err("this is the first file".into()),
         number => match number.parse() {
             Ok(n) if (1..=tunes[file].songs).contains(&n) => Ok((file, n)),
             Ok(_) => Err(format!("the songs are 1 to {}", tunes[file].songs)),
@@ -221,7 +238,17 @@ pub fn choose(
     }
 }
 
-pub const CONTROLS: &str = "Enter or n: next song, p: previous, a number: that song, q: quit";
+pub const CONTROLS: &str =
+    "Enter or n: next song, p: previous, f: next file, b: previous file, a number: that song, q: quit";
+
+/// The files that an M3U playlist names, one to a line. Lines that start with
+/// `#` are comments.
+pub fn playlist(text: &str) -> impl Iterator<Item = &str> {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
 
 #[cfg(test)]
 mod tests {
@@ -273,6 +300,17 @@ mod tests {
         assert_eq!(choose((1, 2), "4"), None);
         assert_eq!(choose((1, 2), "0"), None);
         assert_eq!(choose((1, 2), "x"), None);
+        // Whole files, from any song in them.
+        assert_eq!(choose((0, 1), "f"), Some((1, 2)));
+        assert_eq!(choose((1, 3), "f"), None);
+        assert_eq!(choose((1, 3), "b"), Some((0, 2)));
+        assert_eq!(choose((0, 3), "b"), None);
+    }
+
+    #[test]
+    fn playlists() {
+        let text = "\u{feff}#EXTM3U\r\n a.sid \r\n\r\n# old\r\nsub/b c.sid\n";
+        assert!(playlist(text).eq(["a.sid", "sub/b c.sid"]));
     }
 
     #[test]

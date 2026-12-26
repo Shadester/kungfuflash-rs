@@ -160,6 +160,7 @@ enum Command {
     /// Play SID files on the C64. Enter or n: next song, p: previous, a number:
     /// that song, q: quit, and the music plays on
     Sid {
+        /// SID files, or M3U playlists that name them
         #[arg(required = true)]
         files: Vec<PathBuf>,
         /// Song to start with, with one file [default: the one the file names]
@@ -362,6 +363,24 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Replaces each M3U playlist by the files in it, found from its folder.
+fn expand_playlists(files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for file in files {
+        if matches!(
+            formats::extension(&file_name(file)).as_str(),
+            "m3u" | "m3u8"
+        ) {
+            let text = String::from_utf8_lossy(&read_file(file)?).into_owned();
+            let folder = file.parent().unwrap_or(Path::new(""));
+            out.extend(sid::playlist(&text).map(|line| folder.join(line)));
+        } else {
+            out.push(file.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// A path in `dir` that does not exist yet.
@@ -697,6 +716,8 @@ fn play_until_reset(
                 line = match key[0] {
                     b'N' => Some("n".to_string()),
                     b'P' => Some("p".to_string()),
+                    b'F' => Some("f".to_string()),
+                    b'B' => Some("b".to_string()),
                     _ => None,
                 };
             }
@@ -890,10 +911,14 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             seconds,
             vice,
         } => {
+            let files = expand_playlists(files)?;
+            if files.is_empty() {
+                return Err(Error::Format("the playlist is empty".into()));
+            }
             if song.is_some() && files.len() > 1 {
                 return Err(Error::Format("--song needs a single file".into()));
             }
-            let tunes = files
+            let mut tunes = files
                 .iter()
                 .map(|f| {
                     let tune = sid::Tune::parse(&read_file(f)?)
@@ -908,6 +933,12 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
                     }
                 })
                 .collect::<Result<Vec<_>>>()?;
+            let count = tunes.len();
+            if count > 1 {
+                for (i, tune) in tunes.iter_mut().enumerate() {
+                    tune.place = Some((i + 1, count));
+                }
+            }
             let first = song.unwrap_or(tunes[0].start);
             play(
                 cli,

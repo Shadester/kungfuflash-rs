@@ -16,7 +16,12 @@ cut out the keys and tape the two parts together.
 ```sh
 kff sid tune.sid --song 2
 kff sid *.sid --seconds 120     # each for two minutes; the last one plays on
+kff sid favourites.m3u          # a playlist
 ```
+
+A playlist is a text file with one SID file to a line, found from the folder of
+the playlist. Lines that start with `#` are comments. You can mix playlists and
+SID files on the command line.
 
 ![A SID file with 19 songs playing on the C64](sid.png)
 
@@ -29,13 +34,16 @@ While it plays, type a command and press Enter:
 | Enter or `n` | Next song in the file, then the next file |
 | `p` | Previous song |
 | a number | That song |
+| `f` | Next file |
+| `b` | Previous file |
 | `q` | Quit; the music plays on |
 
 The played time shows on the C64 and in the terminal. RSID files and tunes that use
 the screen memory show none on the C64.
 
-On the C64, the N and P keys do the same, except in tunes that take over the
-interrupts (RSID).
+On the C64, the N and P keys step through the songs, and F7 and F5 go to the next
+and previous file. These keys do not work in tunes that take over the interrupts
+(RSID); type the command on the computer then.
 
 The C64 runs the tune itself, so it sounds as it should. Tunes in BASIC or for
 Compute's Sidplayer do not work, nor do tunes that load below `$0400`. Run
