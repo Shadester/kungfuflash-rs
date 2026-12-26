@@ -9,7 +9,7 @@ from xml.sax.saxutils import escape
 # Key positions in mm; u is one key. The hole follows the MicroProse Gunship overlay.
 u, x0, y0 = 19.05, 27.0, 38.0
 W, H, split = 409.0, 146.0, x0 + 8 * u
-ink, card = "#1f3a6e", "#f4ecd6"
+ink, card = "#1f3a6e", "#fff"
 art = []
 
 def col(i): return x0 + i * u
