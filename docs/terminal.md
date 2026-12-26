@@ -65,6 +65,12 @@ sessions; it opens the launcher.
 
 ## Keys
 
+![Cardboard overlay that goes around the C64 keyboard](keycard.png)
+
+Print the overlay ([A4](keycard-a4.pdf) or [US Letter](keycard-letter.pdf)) at
+100 % on two sheets, cut out the keys and
+tape the parts together. [`keycard.py`](keycard.py) draws it.
+
 | C64 | Sends |
 |---|---|
 | RUN/STOP or ← | Esc |
