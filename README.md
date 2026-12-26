@@ -52,6 +52,11 @@ your computer: a shell, an editor, `ssh` or
 [Claude Code](https://claude.com/claude-code). `--cols 40` has bigger letters.
 [More about the terminal](docs/terminal.md)
 
+Print a cardboard overlay that shows the keys, in
+[A4](docs/keycard-a4.pdf) or [US Letter](docs/keycard-letter.pdf):
+
+![Keyboard overlay for kff term](docs/keycard.png)
+
 ## Music, pictures and disks
 
 | | |
