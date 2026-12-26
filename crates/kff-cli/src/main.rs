@@ -169,6 +169,10 @@ enum Command {
         /// With several files, go to the next one after this long
         #[arg(long, default_value_t = 180)]
         seconds: u64,
+        /// Songlengths.md5 of the High Voltage SID Collection: play each song
+        /// as long as it says, then the next one
+        #[arg(long)]
+        lengths: Option<PathBuf>,
         #[command(flatten)]
         vice: ViceOption,
     },
@@ -695,14 +699,14 @@ fn play_until_reset(
 
         let started = Instant::now();
         let mut shown = None;
-        let end = tunes.get(at.0 + 1).map(|_| started + each);
+        let after = sid::after(tunes, at, each);
         let mut ended = false;
         at = loop {
-            if passed(end) {
-                break (at.0 + 1, tunes[at.0 + 1].start);
+            if let Some((_, next)) = after.filter(|a| started.elapsed() >= a.0) {
+                break next;
             }
             // The music goes on without `kff`, but not in VICE.
-            if ended && end.is_none() && !port.is_vice() {
+            if ended && after.is_none() && !port.is_vice() {
                 return Ok(None);
             }
             let time = started.elapsed();
@@ -909,8 +913,13 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             files,
             song,
             seconds,
+            lengths,
             vice,
         } => {
+            let database = match lengths {
+                Some(path) => String::from_utf8_lossy(&read_file(path)?).into_owned(),
+                None => String::new(),
+            };
             let files = expand_playlists(files)?;
             if files.is_empty() {
                 return Err(Error::Format("the playlist is empty".into()));
@@ -921,8 +930,15 @@ fn run(cli: &Cli) -> Result<Option<Value>> {
             let mut tunes = files
                 .iter()
                 .map(|f| {
-                    let tune = sid::Tune::parse(&read_file(f)?)
+                    let data = read_file(f)?;
+                    let mut tune = sid::Tune::parse(&data)
                         .map_err(|e| Error::Format(format!("{}: {e}", f.display())))?;
+                    if lengths.is_some() {
+                        tune.lengths = sid::lengths(&database, &data);
+                        if tune.lengths.is_empty() {
+                            eprintln!("{}: no length in the database", f.display());
+                        }
+                    }
                     match song {
                         Some(n) if *n > tune.songs => Err(Error::Format(format!(
                             "{} has {} songs",

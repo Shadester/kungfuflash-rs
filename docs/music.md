@@ -17,6 +17,7 @@ cut out the keys and tape the two parts together.
 kff sid tune.sid --song 2
 kff sid *.sid --seconds 120     # each for two minutes; the last one plays on
 kff sid favourites.m3u          # a playlist
+kff sid tune.sid --lengths Songlengths.md5
 ```
 
 A playlist is a text file with one SID file to a line, found from the folder of
@@ -28,6 +29,12 @@ SID files on the command line.
 *Screenshot from the VICE emulator.*
 
 While it plays, type a command and press Enter:
+
+A SID file does not say how long its songs are, and most repeat for ever. The
+[High Voltage SID Collection](https://www.hvsc.c64.org) has the times in
+`DOCUMENTS/Songlengths.md5`. With `--lengths`, each song plays that long and then
+the next one starts, through all songs and files. Files that are not in the
+database get `--seconds`.
 
 | Command | What it does |
 |---|---|

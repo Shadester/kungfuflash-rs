@@ -30,8 +30,8 @@
       <h2>Run, show or play a file</h2>
       <label class="drop" id="drop">
         <span>Drop a program (PRG, P00), a disk or tape image (D64, D71, D81, T64), a
-          picture or a SID file here, or click to choose.</span>
-        <input type="file" id="file" accept=".prg,.p00,.d64,.d71,.d81,.t64,.sid,.png,.jpg,.jpeg,.koa,.kla,.art,.ocp,.dd,.fli,.ifl,.ifli,.fun,.gun,.nuf,.nufli">
+          picture or SID files here, or click to choose.</span>
+        <input type="file" id="file" multiple accept=".m3u,.m3u8,.md5,.prg,.p00,.d64,.d71,.d81,.t64,.sid,.png,.jpg,.jpeg,.koa,.kla,.art,.ocp,.dd,.fli,.ifl,.ifli,.fun,.gun,.nuf,.nufli">
       </label>
       <div id="loaded" hidden>
         <div class="row">
@@ -66,6 +66,12 @@
           <span id="sid-song"></span>
           <span id="sid-time" role="timer"></span>
         </div>
+        <div class="row">
+          <button id="sid-previous-file" data-needs="port">Previous tune</button>
+          <button id="sid-next-file" data-needs="port">Next tune</button>
+        </div>
+        <p class="hint">To play each song as long as it is, also choose
+          <code>Songlengths.md5</code> from the High Voltage SID Collection above.</p>
       </div>
       <p class="hint">The C64 has to show the cartridge launcher. After a program
         has started, press Reset to menu before sending another. Pictures, SID files

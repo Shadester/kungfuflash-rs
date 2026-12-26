@@ -234,55 +234,99 @@ impl Picture {
     }
 }
 
+/// The SID files to play, in order.
 #[wasm_bindgen]
-pub struct Sid(Tune);
+#[derive(Default)]
+pub struct Sids {
+    tunes: Vec<Tune>,
+    /// Kept to find their lengths.
+    files: Vec<Vec<u8>>,
+}
 
 #[wasm_bindgen]
-impl Sid {
+impl Sids {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> JsResult<Sid> {
-        Tune::parse(data).map(Sid).map_err(fail)
+    pub fn new() -> Sids {
+        Sids::default()
+    }
+
+    pub fn add(&mut self, data: Vec<u8>) -> JsResult<()> {
+        self.tunes.push(Tune::parse(&data).map_err(fail)?);
+        self.files.push(data);
+        let count = self.tunes.len();
+        if count > 1 {
+            for (i, tune) in self.tunes.iter_mut().enumerate() {
+                tune.place = Some((i + 1, count));
+            }
+        }
+        Ok(())
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn count(&self) -> usize {
+        self.tunes.len()
     }
 
     /// Title, author and release.
-    #[wasm_bindgen(getter)]
-    pub fn text(&self) -> Vec<String> {
-        self.0.text.to_vec()
+    pub fn text(&self, file: usize) -> Vec<String> {
+        self.tunes[file].text.to_vec()
     }
 
-    #[wasm_bindgen(getter)]
-    pub fn songs(&self) -> u16 {
-        self.0.songs
+    pub fn songs(&self, file: usize) -> u16 {
+        self.tunes[file].songs
     }
 
     /// The song to start with, counted from 1.
-    #[wasm_bindgen(getter)]
-    pub fn first(&self) -> u16 {
-        self.0.start
+    pub fn first(&self, file: usize) -> u16 {
+        self.tunes[file].start
     }
 
     /// Whether another song can follow without a reset.
-    #[wasm_bindgen(getter)]
-    pub fn returns(&self) -> bool {
-        self.0.returns()
+    pub fn returns(&self, file: usize) -> bool {
+        self.tunes[file].returns()
+    }
+
+    /// Takes the song lengths from a `Songlengths.md5`. Returns how many of
+    /// the files it has.
+    pub fn read_lengths(&mut self, database: &[u8]) -> usize {
+        let database = String::from_utf8_lossy(database);
+        for (tune, file) in self.tunes.iter_mut().zip(&self.files) {
+            tune.lengths = sid::lengths(&database, file);
+        }
+        self.tunes.iter().filter(|t| !t.lengths.is_empty()).count()
+    }
+
+    /// The `[file, song]` that a command of `kff sid` goes to, if there is one.
+    pub fn choose(&self, file: usize, song: u16, command: &str) -> Option<Vec<u32>> {
+        let (file, song) = sid::choose(&self.tunes, (file, song), command).ok()?;
+        Some(vec![file as u32, song.into()])
+    }
+
+    /// `[seconds, file, song]`: what plays when this song has had its time.
+    pub fn after(&self, file: usize, song: u16, each: u32) -> Option<Vec<f64>> {
+        let each = Duration::from_secs(each.into());
+        let (time, (file, song)) = sid::after(&self.tunes, (file, song), each)?;
+        Some(vec![time.as_secs_f64(), file as f64, song.into()])
     }
 
     /// `running` says that the C64 plays a tune that returns.
     pub async fn play(
         &self,
         port: JsPort,
+        file: usize,
         song: u16,
         running: bool,
         on_event: Function,
     ) -> JsResult<()> {
+        let tune = &self.tunes[file];
         let mut port = WebPort(port);
         let work = async {
             start(&mut port, sid::PLAYER, running, on_event).await?;
             if running {
                 port.write_all(&[0], Some(TIMEOUT)).await?;
             }
-            let song = song.clamp(1, self.0.songs);
-            self.0.send(&mut port, song, TIMEOUT).await
+            tune.send(&mut port, song.clamp(1, tune.songs), TIMEOUT)
+                .await
         };
         work.await.map_err(fail)
     }

@@ -12,7 +12,10 @@ const HELPER_SHA256 = "521370467c1b6dd31a6cf5845e93c15946eb3593135e8056d6d3f8b6c
 
 let file = null; // { name, data }
 let picture = null;
-let sid = null; // { tune, song }
+// With no known length, a playlist moves on after this many seconds.
+const SID_SECONDS = 180;
+let sid = null; // { tunes, names, at, song }
+let sidLengths = null; // the contents of Songlengths.md5
 let sidStarted = null; // when the song that plays began
 let acid = null;
 // Which of our programs the C64 runs: "show", "sid" or "acid". "unknown" is
@@ -72,9 +75,8 @@ function append(text) {
 function receive(bytes) {
   if (running === "sid") {
     // Keys on the C64, not text.
-    const key = String.fromCharCode(bytes.at(-1));
-    if (key === "N") changeSong(1);
-    if (key === "P") changeSong(-1);
+    const command = { N: "n", P: "p", F: "f", B: "b" }[String.fromCharCode(bytes.at(-1))];
+    if (command) changeSong(command);
     return;
   }
   if (!log.length) $("monitor").open = true;
@@ -105,6 +107,7 @@ function onEvent(kind, text, done, total) {
 async function transfer(label, action) {
   if (working) return;
   working = true;
+  sidStarted = null; // only play() of a SID file sets it again
   update();
   status(`${label}...`);
   serial.begin();
@@ -181,6 +184,9 @@ function showTime() {
   const seconds = Math.floor((Date.now() - sidStarted) / 1000);
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   $("sid-time").textContent = sidStarted === null ? "" : time;
+  if (sidStarted === null || working || !sid) return;
+  const after = sid.tunes.after(sid.at, sid.song, SID_SECONDS);
+  if (after && seconds >= after[0]) goTo(after[1], after[2]);
 }
 
 function convert() {
@@ -197,42 +203,102 @@ function convert() {
 }
 
 function showSong() {
-  $("sid-song").textContent = `Song ${sid.song} of ${sid.tune.songs}`;
+  const { tunes, names, at, song } = sid;
+  const [title, author, released] = tunes.text(at);
+  $("sid-title").textContent = title || names[at];
+  $("sid-author").textContent = [author, released].filter(Boolean).join(", ");
+  const file = tunes.count > 1 ? `Tune ${at + 1} of ${tunes.count}, song` : "Song";
+  $("sid-song").textContent = `${file} ${song} of ${tunes.songs(at)}`;
+  for (const id of ["sid-previous-file", "sid-next-file"]) $(id).hidden = tunes.count < 2;
 }
 
-const playSong = () =>
-  transfer(`Song ${sid.song} of ${sid.tune.songs}`, () =>
-    play("sid", (again) => sid.tune.play(serial, sid.song, again, onEvent), sid.tune.returns));
+function playSong() {
+  const { tunes, at, song } = sid;
+  return transfer(`Song ${song} of ${tunes.songs(at)}`, () =>
+    play("sid", (again) => tunes.play(serial, at, song, again, onEvent), tunes.returns(at)));
+}
 
-function changeSong(by) {
-  if (working || !sid) return;
-  const song = sid.song + by;
-  if (song < 1 || song > sid.tune.songs) return;
+function goTo(at, song) {
+  sid.at = at;
   sid.song = song;
   showSong();
   playSong();
 }
 
-/** Shows the part of the page for this kind of file. */
-async function choose(source) {
-  const chosen = await readFile(source);
+/** `command` is one that `kff sid` takes: n, p, f or b. */
+function changeSong(command) {
+  if (working || !sid) return;
+  const next = sid.tunes.choose(sid.at, sid.song, command);
+  if (next) goTo(next[0], next[1]);
+}
+
+/** The SID files among `chosen`, in the order of a playlist if there is one. */
+function inOrder(chosen) {
+  const tunes = chosen.filter((f) => /\.sid$/i.test(f.name));
+  const lists = chosen.filter((f) => /\.m3u8?$/i.test(f.name));
+  if (!lists.length) return tunes.sort((a, b) => a.name.localeCompare(b.name));
+  // The page cannot open paths, so the playlist names files that were chosen.
+  return lists
+    .flatMap((list) => new TextDecoder().decode(list.data).split("\n"))
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => line.split(/[/\\]/).pop().toLowerCase())
+    .map((name) => tunes.find((f) => f.name.toLowerCase() === name))
+    .filter(Boolean);
+}
+
+function openSids(chosen) {
+  const tunes = new kff.Sids();
+  const names = [];
+  let problem = "";
+  for (const { name, data } of inOrder(chosen)) {
+    try {
+      tunes.add(data);
+      names.push(name);
+    } catch (error) {
+      problem = `${name}: ${error.message}`;
+    }
+  }
+  if (!names.length) {
+    tunes.free();
+    throw new Error(problem || "choose the SID files together with their playlist");
+  }
+  sid?.tunes.free();
+  sid = { tunes, names, at: 0, song: tunes.first(0) };
+  applyLengths();
+  showSong();
+  $("sid").hidden = false;
+  if (problem) status(problem, true);
+}
+
+function applyLengths() {
+  if (!sid || !sidLengths) return;
+  const found = sid.tunes.read_lengths(sidLengths);
+  status(`Song lengths: ${found} of ${sid.tunes.count} files found`);
+}
+
+/** Shows the part of the page for these files. */
+async function choose(sources) {
+  const all = await Promise.all(Array.from(sources, readFile));
+  const lengths = all.find((f) => /\.md5$/i.test(f.name));
+  if (lengths) {
+    sidLengths = lengths.data;
+    applyLengths();
+  }
+  const rest = all.filter((f) => f !== lengths);
+  if (!rest.length) return;
+  const chosen = rest[0];
   const program = /\.(prg|p00|d64|d71|d81|t64)$/i.test(chosen.name);
-  const tune = /\.sid$/i.test(chosen.name);
+  const tune = rest.some((f) => /\.(sid|m3u8?)$/i.test(f.name));
   if (working && !program) return; // it may be in use
   for (const id of ["loaded", "picture", "sid"]) $(id).hidden = true;
   file = null;
+  sidStarted = null;
   try {
-    if (program) {
+    if (tune) {
+      openSids(rest);
+    } else if (program) {
       listProgram(chosen);
-    } else if (tune) {
-      const next = new kff.Sid(chosen.data);
-      sid?.tune.free();
-      sid = { tune: next, song: next.first };
-      const [title, author, released] = next.text;
-      $("sid-title").textContent = title || chosen.name;
-      $("sid-author").textContent = [author, released].filter(Boolean).join(", ");
-      showSong();
-      $("sid").hidden = false;
     } else {
       file = chosen;
       convert();
@@ -459,7 +525,7 @@ function wire() {
   }));
   $("cancel").addEventListener("click", () => serial.cancel());
 
-  $("file").addEventListener("change", (e) => e.target.files[0] && choose(e.target.files[0]));
+  $("file").addEventListener("change", (e) => e.target.files.length && choose(e.target.files));
   const drop = $("drop");
   drop.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -469,15 +535,17 @@ function wire() {
   drop.addEventListener("drop", (e) => {
     e.preventDefault();
     drop.classList.remove("over");
-    if (e.dataTransfer.files[0]) choose(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files.length) choose(e.dataTransfer.files);
   });
   $("run").addEventListener("click", () => run(undefined));
   $("mode").addEventListener("change", convert);
   $("show").addEventListener("click", () =>
     transfer(`Show ${file.name}`, () => play("show", (again) => picture.show(serial, again, onEvent))));
   $("sid-play").addEventListener("click", playSong);
-  $("sid-previous").addEventListener("click", () => changeSong(-1));
-  $("sid-next").addEventListener("click", () => changeSong(1));
+  for (const [id, command] of [["sid-previous", "p"], ["sid-next", "n"],
+    ["sid-previous-file", "b"], ["sid-next-file", "f"]]) {
+    $(id).addEventListener("click", () => changeSong(command));
+  }
   $("serve-start").addEventListener("click", startServe);
   $("serve-stop").addEventListener("click", () => ($("serve-stop").hidden = true));
   $("serve-device").addEventListener("change", (e) => {

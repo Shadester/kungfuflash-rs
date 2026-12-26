@@ -38,6 +38,8 @@ pub struct Tune {
     pub text: [String; 3],
     /// Its number and the count in a playlist of several, for the screen.
     pub place: Option<(usize, usize)>,
+    /// How long each song plays, where known.
+    pub lengths: Vec<Duration>,
 }
 
 impl Tune {
@@ -91,6 +93,7 @@ impl Tune {
             start: word(0x10).clamp(1, songs),
             text: [text(0x16), text(0x36), text(0x56)],
             place: None,
+            lengths: Vec::new(),
         })
     }
 
@@ -241,6 +244,37 @@ pub fn choose(
 pub const CONTROLS: &str =
     "Enter or n: next song, p: previous, f: next file, b: previous file, a number: that song, q: quit";
 
+/// The lengths of the songs of `file` in the `Songlengths.md5` of the High
+/// Voltage SID Collection: lines of `MD5 of the file=m:ss.mmm m:ss ...`.
+pub fn lengths(database: &str, file: &[u8]) -> Vec<Duration> {
+    let digest = format!("{:x}=", md5::compute(file));
+    let time = |text: &str| {
+        let (minutes, seconds) = text.split_once(':')?;
+        let seconds: f64 = seconds.parse().ok()?;
+        let minutes: u32 = minutes.parse().ok()?;
+        Duration::try_from_secs_f64(f64::from(minutes) * 60.0 + seconds).ok()
+    };
+    database
+        .lines()
+        .find_map(|line| line.strip_prefix(&digest))
+        // One bad time would move the others to the wrong songs.
+        .and_then(|times| times.split_whitespace().map(time).collect())
+        .unwrap_or_default()
+}
+
+/// What plays after a song ends by itself, and when. A song of known length
+/// goes on to the next one; else only a playlist moves on, after `each`.
+pub fn after(
+    tunes: &[Tune],
+    (file, song): (usize, u16),
+    each: Duration,
+) -> Option<(Duration, (usize, u16))> {
+    match tunes[file].lengths.get(usize::from(song) - 1) {
+        Some(&length) if !length.is_zero() => Some((length, choose(tunes, (file, song), "").ok()?)),
+        _ => Some((each, (file + 1, tunes.get(file + 1)?.start))),
+    }
+}
+
 /// The files that an M3U playlist names, one to a line. Lines that start with
 /// `#` are comments.
 pub fn playlist(text: &str) -> impl Iterator<Item = &str> {
@@ -305,6 +339,28 @@ mod tests {
         assert_eq!(choose((1, 3), "f"), None);
         assert_eq!(choose((1, 3), "b"), Some((0, 2)));
         assert_eq!(choose((0, 3), "b"), None);
+    }
+
+    #[test]
+    fn song_lengths() {
+        let data = file(b"PSID", 0x1000, 0x1003, 0, &[7]);
+        let md5 = format!("{:x}", md5::compute(&data));
+        let database = format!("[Database]\r\n; /a.sid\r\n{md5}=1:02 0:00 0:05.5\r\n");
+        let found = lengths(&database, &data);
+        let ms = Duration::from_millis;
+        assert_eq!(found, [ms(62_000), ms(0), ms(5_500)]);
+        assert!(lengths(&database, b"other").is_empty());
+        assert!(lengths(&format!("{md5}=1:02 x\n"), &data).is_empty());
+
+        let mut tunes = [Tune::parse(&data).unwrap(), Tune::parse(&data).unwrap()];
+        tunes[0].lengths = found;
+        let after = |at| after(&tunes, at, ms(9));
+        // Known lengths step through the songs, then to the next file.
+        assert_eq!(after((0, 1)), Some((ms(62_000), (0, 2))));
+        assert_eq!(after((0, 3)), Some((ms(5_500), (1, 2))));
+        // Unknown ones only go to the next file, if there is one.
+        assert_eq!(after((0, 2)), Some((ms(9), (1, 2))));
+        assert_eq!(after((1, 1)), None);
     }
 
     #[test]
